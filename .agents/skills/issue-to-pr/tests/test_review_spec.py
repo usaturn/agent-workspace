@@ -1201,6 +1201,20 @@ def test_unsaved_diagnostic_keeps_runner_logs_and_review_result(fx: Fixture, mon
     assert str(runner_dir) in [item["path"] for item in cleaned["retained"]]
 
 
+def test_failure_guidance_preserves_blocking_cause(fx: Fixture) -> None:
+    """再依頼できる失敗と未分類の原因が混じれば再依頼を保留し、停止条件も断定しない。"""
+    config = fx.config(Assignment(agents=["a"]), {"a": failing_agent("connection reset")})
+    summary = mod.review(config, fx.request(), fx.runner_dir(), adapter_loader=FakeAdapter())
+    review_dir = Path(summary["review_dir"])
+    record = json.loads((review_dir / "review.json").read_text(encoding="utf-8"))
+    assert mod.failure_guidance(review_dir, record)["next_operations"]
+    record["reasons"].append("unrecognized failure during collection")
+    guidance = mod.failure_guidance(review_dir, record)
+    assert not guidance["next_operations"]
+    assert guidance["stop"]["condition"] is None
+    mod.cleanup(review_dir)
+
+
 def test_unclassified_failure_keeps_runner_logs(fx: Fixture) -> None:
     message = "Error: Operation canceled by user\n非 ASCII の 2 行目「中断」\n"
     config = fx.config(Assignment(agents=["a"]), {"a": failing_agent(message)})

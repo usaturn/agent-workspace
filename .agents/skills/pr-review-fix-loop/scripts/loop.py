@@ -2062,35 +2062,19 @@ def inspect_saved_pairs(
     return unverified
 
 
-def find_reusable(
-    review_dir: Path,
-    pr: PrRef,
-    head: str,
-    *,
-    config: Config,
-    reuse: bool = True,
-    unverified: Sequence[SavedPair] = (),
-) -> list[ReusedReview]:
-    """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
-
-    agy・Muse の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
-    全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
-    再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
-    （司令塔の自己レビューなどはレビュアーの代わりにしない）。
-    reuse=False（fresh_review）、または固定した版で未照合の対があるときは再利用しない。agy・Muse の照合は同じく行う。
-    """
+def _validated_current_pairs(
+    review_dir: Path, pr: PrRef, head: str, config: Config, *, pending: Collection[Path] = ()
+) -> list[tuple[Path, Path, dict[str, Any]]]:
+    """同じ HEAD の対を照合する。全件検査で保留した対は受け付けない。"""
     folder = review_dir / "findings"
     if not folder.is_dir() or folder.is_symlink():
         return []
-    review_workflow = config.workflows.get("review")
-    inspect = review_workflow.assignments.get("inspect") if review_workflow is not None else None
-    inspect_agents: set[str] = set()
-    if inspect is not None:
-        inspect_agents = set(inspect.agents) | set(inspect.fallback)
     suffix = f"-{head[:12]}.json"
-    found: list[ReusedReview] = []
+    found: list[tuple[Path, Path, dict[str, Any]]] = []
     for path in sorted(folder.glob(f"*{suffix}")):
         review = review_dir / (path.name.removesuffix(suffix) + ".md")
+        if path in pending:
+            continue
         if path.is_symlink() or not path.is_file() or review.is_symlink() or not review.is_file():
             continue
         try:
@@ -2109,6 +2093,34 @@ def find_reusable(
                 f"保存済み成果 {path.name} を照合できない: {error}。"
                 "未照合の成果を計画へ渡さない。成果は変更・削除しない",
             ) from error
+        found.append((path, review, document))
+    return found
+
+
+def find_reusable(
+    review_dir: Path,
+    pr: PrRef,
+    head: str,
+    *,
+    config: Config,
+    reuse: bool = True,
+    unverified: Sequence[SavedPair] = (),
+) -> list[ReusedReview]:
+    """現在の HEAD を対象にした、検査を通る成果 2 件（候補一覧と、対になる本文）を探す。
+
+    agy・Muse の成果は対応する実行記録の runner 欄を照合する。未照合・不一致の成果は再利用リストから省くだけでなく、
+    全件収集へ混ざる前に工程を止める（LoopError）。保存済み成果は改変・削除しない。
+    再利用するのは provenance の role が inspect で、agent_id が実効 inspect の一次担当・fallback にある成果だけ
+    （司令塔の自己レビューなどはレビュアーの代わりにしない）。
+    reuse=False（fresh_review）、または固定した版で未照合の対があるときは再利用しない。agy・Muse の照合は同じく行う。
+    """
+    review_workflow = config.workflows.get("review")
+    inspect = review_workflow.assignments.get("inspect") if review_workflow is not None else None
+    inspect_agents: set[str] = set()
+    if inspect is not None:
+        inspect_agents = set(inspect.agents) | set(inspect.fallback)
+    found: list[ReusedReview] = []
+    for path, review, document in _validated_current_pairs(review_dir, pr, head, config):
         if not reuse or unverified:
             continue
         reviewer = cast(dict[str, Any], document["reviewer"])
@@ -3185,7 +3197,13 @@ def _retry_saved_sources(run_dir: Path) -> list[dict[str, Any]]:
             "照合に足りなかった runner の観測が後から結び付いた、"
             "または同じ名前の成果が照合済みの成果に置き換わったと確かめた",
             "成果を変更・削除せず、同じ照合をやり直す（サイクルは作られていない）",
-        )
+        ),
+        _operation(
+            "cycle-begin --replace-unobserved",
+            "固定版の現 HEAD の一次担当で、成功記録と対応する対の runner 観測だけが欠け、"
+            "停止・所有・予算と取り直しの必要性を確かめた",
+            "根拠を記録して元の対を保全し、再利用せず通常の review で取り直す",
+        ),
     ]
 
 
@@ -3307,8 +3325,10 @@ def cycle_begin(
     # fresh_review（再利用しない）でも、未照合の保存済み agy・Muse 成果が全件収集へ混ざらないよう同じ検査を通す
     if replace_unobserved is None:
         _validate_saved_sources(run_dir, run, stage="reuse")
-    elif not run.pinned_review_tools or not replace_unobserved.strip():
-        raise LoopError(2, "arguments", "取り直しには固定版の run と確認した根拠が必要", cause="input")
+    else:
+        if not run.pinned_review_tools:
+            raise LoopError(2, "arguments", "取り直しには固定版の run が必要", cause="input")
+        replace_unobserved = require_fact("--replace-unobserved", replace_unobserved)
     config = load_review_config(run)
     # base_merge のある run の 1 サイクル目は、同じ HEAD の成果があっても必ずレビュアーを起動して解消を確かめる
     reuse = not run.options.fresh_review and not (run.base_merge is not None and number == 1)
@@ -3326,6 +3346,8 @@ def cycle_begin(
             )
         else:
             pending = _validate_saved_sources(run_dir, run, stage="reuse", replacement=(pull.head_sha, unverified))
+            # 保留した対以外は、通常の再利用時と同じく両方のハッシュを同じ実行記録で照合する。
+            _validated_current_pairs(review_dir, run.pr, pull.head_sha, config, pending=pending.keys())
             try:
                 snapshot = _copy_review_artifacts(review_dir, cycle_dir(run_dir, number) / "unobserved", set(pending))
                 if any(snapshot[path]["sha256"] != digest for path, digest in pending.items()):
@@ -3408,7 +3430,7 @@ def _read_records(github: GitHub, run: RunRecord) -> tuple[list[dict[str, Any]],
                     command("finish", "--run", str(run_dir), "--abort=external: PR の判断の記録が壊れている"),
                     "それ以外（他者の投稿、作り直す根拠が無い）",
                     "この run を閉じる。新しい run も同じ記録を読むので作り直さない"
-                    "（最終停止の条件 3、経路が無ければ 5）",
+                    "（記録の帰属や安全を確かめられなければ最終停止の条件 3）",
                 ),
             ],
         ) from error
@@ -3972,7 +3994,7 @@ def _cycle_end_record(
                 _operation(
                     command("finish", "--run", str(run_dir), "--abort=external: 判断の記録を照合できない"),
                     "他者の投稿、または記録を作り直す根拠や正しいファイルが無い",
-                    "この run を閉じる（最終停止の条件 3、経路が無ければ 5）",
+                    "この run を閉じる（記録の帰属や安全を確かめられなければ最終停止の条件 3）",
                 ),
             ],
         )
