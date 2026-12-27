@@ -167,7 +167,7 @@
 
       **「停止時の報告」の一覧との関係:** 隔離の失敗、`recovery.retry` が偽の `retry`・`rejected`・`failed`、(d) の方法変更の後も同じ失敗が出た Task が一覧にあっても、上の表と手順で続けられるときは続ける。最終停止に当たるときだけ `SKILL.md` の「停止時の報告」に従う。
 
-   7. **最終停止の記録:** 元の問題、調べた根拠、試した手段と結果、試せなかった手段と理由、残る制約の番号（1〜5）と具体的な条件、保全した成果・資源、再開に要る条件を、停止の報告と台帳に残す（`.agents/recoverable-failures.md` の「最終停止の条件」）。
+   7. **最終停止の記録:** 元の問題、調べた根拠、試した手段と結果、試せなかった手段と理由、残る制約の番号（1〜4）と具体的な条件、保全した成果・資源、再開に要る条件を、停止の報告と台帳に残す（`.agents/recoverable-failures.md` の「最終停止の条件」）。
 
 main worktree の変化と feature worktree の外部の変更は、拒否・再試行・中断の理由にしない（feature worktree のずれは `accept` の隔離で扱う。`SKILL.md` の 4 章「採用した SHA との照合と隔離」）。`accept` の出力の `isolation` が null でないときは、残した worktree（`previous_worktree`）・未 commit の変更のパス（`dirty_paths`）・外部の commit（`external_commits`）・重なったパス（`overlapping_paths`。重なった ignore されたパスを含む）・保全した ref（`refs`）を最終報告（止まるときは停止の報告）と PR 本文に書く。司令塔は外部の変更を見て、Issue の作業に当たるものがあれば新しい Task として依頼する（`prompt` に ref・パスを書く）。`dirty_paths` などの表示用の名前を、実際のパスとして `prompt` に写さない。UTF-8 として読めないバイトと、文字どおり `\xff` などを含む名前は同じ表示になり得るため、残した worktree か保全した ref で元のパスを確かめてから、その確認方法と一緒に書く。当たらなければ残して報告する。片付け（ロックの解除・worktree の削除・ref の削除）は利用者が決める。司令塔はロックを解除せず、ref を消さない。
 

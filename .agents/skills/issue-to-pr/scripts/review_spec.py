@@ -3874,7 +3874,8 @@ def _failure_causes(
 
 
 _Operation = dict[str, str]
-_Stop = tuple[int, str]
+# 操作を保留する理由があっても、最終停止の根拠が未確定なことがある。
+_Stop = tuple[int | None, str]
 _ADMISSION_ERRORS = (ReviewInputError, OSError, subprocess.SubprocessError)
 
 
@@ -3894,6 +3895,7 @@ class _FailureEntries:
     resubmit_limit_reached: bool = False
     rerequest_history: Literal["unused", "used", "unknown"] | None = None
     spec_changed_safe: bool = False
+    rejection: AdmissionRejected | None = None
 
 
 def _failure_entries(
@@ -3912,6 +3914,7 @@ def _failure_entries(
         return _FailureEntries(external, False, False, None, closed)
     reconfirm_ledger = ledger if "plan_review_dir" in stored else None
     pending = _PendingFailure(review_dir.resolve(), record)
+    rejection = None
     limit_reached = review_unsafe = False
     remaining = RESUBMIT_LIMIT
     try:
@@ -3920,6 +3923,7 @@ def _failure_entries(
         )
         remaining = max(0, RESUBMIT_LIMIT - _resubmit_count(ledger, round_, assignment, request))
     except AdmissionRejected as error:
+        rejection = error
         limit_reached = error.check == "resubmit_limit"
         review_unsafe = (
             error.check == "resubmit_unsafe" and error.target_dir is not None and pending.matches(error.target_dir)
@@ -3966,6 +3970,7 @@ def _failure_entries(
         can_continue,
         retry,
         closed,
+        rejection=rejection,
         review_unsafe=review_unsafe,
         resubmits_remaining=remaining,
         resubmit_limit_reached=limit_reached,
@@ -3983,7 +3988,7 @@ def _failure_plan(
     retry = None
     review_when = ""
     continue_when = ""
-    stop: _Stop = (5, "現在のレビューの開始条件を満たす操作が無い")
+    stop: _Stop = (None, "レビューを開始できない原因と、委任内で解消する方法を調べる")
     attempt = cause.attempt
     diagnostic = attempt.diagnostic if attempt is not None else {}
     match cause.kind:
@@ -4069,7 +4074,7 @@ def _failure_plan(
             preflight = _object_or_empty(diagnostic.get("launcher_preflight"))
             action = preflight.get("next_action")
             detail = f"（診断の next_action: {action}）" if isinstance(action, str) else ""
-            stop = (5, f"レビューの起動設定を修復する正規の経路が無い{detail}")
+            stop = (None, f"起動設定と委任の範囲を確認し、修復方法を検討する{detail}")
             script = preflight.get("setup_script")
             launcher = preflight.get("launcher")
             if (
@@ -4154,9 +4159,9 @@ def _failure_plan(
                     review_when += "（閉じた後の依頼として数える）"
                 if cause.kind == "request_mismatch":
                     review_when += "。前の結果は採用しない"
-            stop = (5, "同じ依頼の review も元の記録への retry も開始条件を通らない")
+            stop = (None, "review と retry の開始条件を確かめ、不備を解消する")
         case _:
-            stop = (5, "原因を分類できない。diagnostic_error と試行の停止結果を確認する")
+            stop = (None, "原因を分類できない。diagnostic_error と試行の停止結果を確認する")
 
     launch: list[_Operation] = []
     if retry is not None:
@@ -4203,6 +4208,7 @@ def failure_guidance(
     causes = _failure_causes(record, attempts, unresolved=unresolved, stopped_or_not_started=closed or no_attempts)
     operations: list[_Operation] = []
     stop: _Stop | None = None
+    admission: dict[str, Any] = {}
     if unresolved:
         operations.append(
             _operation(
@@ -4235,13 +4241,25 @@ def failure_guidance(
             and not any(option["operation"] in {"review_continue", "retry"} for option in operations)
         ):
             stops.append((1, f"同じ依頼の依頼し直しが上限の {RESUBMIT_LIMIT} 回に達した。原因を変える方法が残らない"))
+        # 通常の依頼の拒否は診断として残す。ほかの原因で禁止された操作をここで再び許可しない。
+        if rejected := entries.rejection:
+            check = rejected.check
+            admission = {"check": check, "reason": str(rejected), "operations": rejected.operations}
+            if not operations or stops:
+                if check in {"invalid_record", "rerequest_history", "unresolved", "checkout_audit", "resubmit_unsafe"}:
+                    stops.append((3, f"{check}: 記録・停止・所有を確認し、安全に再依頼できるかを確かめる"))
+                elif check == "assignment_change":
+                    stops.append((4, "担当の指定と依頼の組み立てを照合し、指定どおり依頼できるかを確かめる"))
+                elif check == "format_exhausted" and not rejected.operations:
+                    stops.append((1, "形式の再試行が上限に達した。別の是正が可能かを確認する"))
         if stops:
-            priority = (3, 2, 4, 1, 5)
+            priority = (3, 2, 4, 1, None)
             stop = min(stops, key=lambda entry: priority.index(entry[0]))
             operations = []
     last_state = attempts[-1].state if attempts else None
     return {
         "causes": [cause.as_dict(kind.role, last_state) for cause in causes],
+        **({"admission": admission} if admission else {}),
         "next_operations": operations,
         "stop": {"condition": stop[0], "because": stop[1]}
         if stop is not None

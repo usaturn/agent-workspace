@@ -1690,6 +1690,8 @@ payload.update(schema_version=1, repository=scenario["repository"], pr_number=sc
                active_findings=len(document["findings"]), cleanup="success", cleanup_details={},
                retained_paths=None, reason=None, reviewer=document["reviewer"],
                timing=document["timing"], save_seconds=0.1, cleanup_seconds=0.1, total_seconds=60.2)
+if scenario.get("pinned"):
+    payload["review_tools"] = {"commit": scenario["tool_commit"], "worktree": request["work_dir"]}
 payload.update(spec.get("payload_overrides", {}))
 emit({"event": "step_update", "step_update": {
     "conversation_id": conversation, "step_index": 1, "state": "DONE", "step_type": "agent_response",
@@ -2285,6 +2287,68 @@ def test_reuse_of_saved_agy_artifacts_requires_matching_runner_observation(loop:
     with pytest.raises(loop.LoopError) as runtime_mismatch:
         loop.find_reusable(env.review_dir, pr, head, config=config)
     assert runtime_mismatch.value.code == 4
+
+
+def test_replace_unobserved_after_interruption(loop: Any, env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """保存後の中断から、元の証拠を保全して通常の後処理で照合した新しい対だけを受け付ける。"""
+    commit_pinned_skill(env)
+    add_agy_agent(env, inspect_agents=["gamma"], fallback=[])
+    first = Path(env.start(pinned=True, issue_number=1604)["run_dir"])
+    loop.cycle_begin(first, github=env.github)
+    original = loop.run_workflow
+
+    def interrupt(*args: Any, **kwargs: Any) -> Never:
+        batch = original(*args, **kwargs)
+        assert loop._stopped(batch)
+        raise KeyboardInterrupt
+
+    base = agy_reviewers(env, {"gamma": "success"}, findings=1)
+    with monkeypatch.context() as patch:
+        patch.setattr(loop, "run_workflow", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            loop.review(first, github=env.github, adapter_loader=agy_loader(base, []), tmp_root=env.tmp_root)
+    record = next((env.review_dir / "runs").glob("*.json"))
+    before = record.read_bytes()
+    outputs = read(record)["outputs"]
+    paths = [env.review_dir / outputs[key] for key in ("review_file", "findings_file")]
+    originals = {path: path.read_bytes() for path in paths}
+    loop.recover(first, operator_confirmed_stopped="全担当と取りまとめの終了を確認")
+    run_dir = Path(env.start(pinned=True, issue_number=1604, launch_from=first)["run_dir"])
+    with pytest.raises(loop.LoopError) as refused:
+        loop.cycle_begin(run_dir, github=env.github)
+    assert refused.value.stage == "reuse"
+
+    loop.cycle_begin(run_dir, github=env.github, replace_unobserved="中断した全担当の停止と所有を確認。\n残り2回")
+    base = agy_reviewers(env, {"gamma": "success"})
+    loop.review(run_dir, github=env.github, adapter_loader=agy_loader(base, []), tmp_root=env.tmp_root)
+
+    cycle = loop.load_cycles(run_dir)[-1]
+    assert cycle.state == "planning"
+    assert record.read_bytes() == before
+    for path, content in originals.items():
+        assert Path(cycle.review.replacement_copies[str(path)]["path"]).read_bytes() == content
+        assert path.read_bytes() != content
+    (accepted,) = cycle.review.reviewers
+    assert accepted.verdict == "accepted"
+    assert accepted.findings_sha256 == loop.sha256_file(paths[1])
+    # 一次担当の代わりに別の担当が同名の成果を保存しても、取り直しとは認めない。
+    accepted.actual_agent = "another"
+    with pytest.raises(loop.LoopError):
+        loop._validate_planning_sources(run_dir, loop.load_run(run_dir), cycle)
+
+
+def test_replacement_does_not_mask_other_sources(loop: Any, env: Any) -> None:
+    """取り直せる対があっても、別の HEAD に残った未照合の成果を見逃さない。"""
+    agy_reuse_pair(env, env.gh.head(), model="old-model")
+    head = env.push("next")
+    add_agy_agent(env, inspect_agents=["gamma"], fallback=[])
+    review, candidates, document = agy_reuse_pair(env, head)
+    agy_run_record(loop, env, head, document, review, candidates)
+    run_dir = Path(env.start(pinned=True)["run_dir"])
+    with pytest.raises(loop.LoopError) as refused:
+        loop.cycle_begin(run_dir, github=env.github, replace_unobserved="停止と所有を確認")
+    assert refused.value.stage == "reuse"
+    assert not loop.load_cycles(run_dir)
 
 
 def test_cycle_begin_stops_on_unverified_saved_agy_artifacts(loop: Any, env: Any) -> None:

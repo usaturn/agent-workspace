@@ -92,7 +92,7 @@ issue-to-pr の run では、取り込みのたびに、その取り込み（mer
 親の main worktree・登録された clone・レビュー用の detached worktree では merge しない。
 
 - **issue-to-pr の run**: その run の feature worktree を使う。取り込みの前に、`implement_task.py isolate --repository <feature worktree> --adopted <PR の HEAD（headRefOid）> --branch <headRefName> --git-root <対象の checkout（TARGET_ROOT）>` で採用した SHA と照合し、出力の `worktree` を作業する worktree にする（ずれが無ければ今の worktree のまま。外部の変更は隔離して残す）。`--adopted` に渡す前に `gh pr view` の `headRefOid` と `PUSHED_SHA` を照合する。一致しなければ、外部の commit が入った HEAD を採用せず、issue-to-pr の SKILL.md の「採用した SHA との照合と隔離」のとおり止まる（最終停止の条件 3）。単独起動では `PUSHED_SHA` との照合を行わない。helper は issue-to-pr の `.agents/skills/issue-to-pr/scripts/implement_task.py`（親の main worktree）を使う。
-  - 終了コード 2（入力の誤り）は出力を読み、`--adopted`・`--branch`（`headRefName`）・`--git-root`（`TARGET_ROOT`）を照合して直し、隔離が行われていないことを確かめて 1 回だけ `isolate` をやり直す（共通規則の (a)）。正しい入力でも拒否され、隔離に使える正規の経路が無ければ最終停止の条件 5。
+  - 終了コード 2（入力の誤り）は出力を読み、`--adopted`・`--branch`（`headRefName`）・`--git-root`（`TARGET_ROOT`）を照合して直し、隔離が行われていないことを確かめて 1 回だけ `isolate` をやり直す（共通規則の (a)）。なお拒否されたら共通規則で別の是正を試す。隔離できず他者の作業を守れないなら条件 3。
   - 終了コード 1（隔離の失敗）は出力の `stage`・`reason`・作った ref と worktree を記録し、外部の変更を分けて保全できないため止まる（最終停止の条件 3）。
 - **単独起動**: 先に `repository-ownership` で PR のリポジトリの checkout（`TARGET_ROOT`。ワークスペースなら親の main worktree、プロジェクトなら `project_clone <name>` の登録された clone）を決める。下の探索・fetch・worktree の作成は、すべて `git -C "$TARGET_ROOT"` で行う。
   1. `git worktree list --porcelain` から、branch が PR の head branch（`headRefName`）で、HEAD が PR の HEAD（`headRefOid`）と一致する linked worktree を探す。
@@ -217,8 +217,8 @@ git show --remerge-diff <merge commit> > "$SESSION/remerge-diff.log"
      3. 追随が必要なら 6 節の「追随の修正」に従い、PR の差分の行だけを直して検証し直す。6 節のやり直しに数える。
      4. いずれでもなければ `mktemp -d` の一時ディレクトリに `git worktree add --detach <一時ディレクトリ内のパス> "$BASE_SHA"` で比較用 worktree を作る。同じ検証の入口・プロファイルを実行してログを比べ、用が済んだら `git worktree remove <一時 worktree>` で外す。同じ検査が同じ理由で失敗したら、base 自身の失敗（V2）である。
         - 共通規則の「どの分類でも止まるもの」の V2 に従い、先に失敗箇所を他者の open の PR・claim が扱っていないか照合し、次に直し方の選択が利用者に留保されていないか確かめる。当たれば 7 節で戻して止まる（他者の作業に手を入れずに直せないなら最終停止の条件 3、利用者の判断が必要なら 2）。
-        - どちらでもなくても、この手順では直さない。base 側または PR の差分に無い箇所の変更が要り、12 節の禁止と 10 節のレビューの関門が定める範囲の外である（最終停止の条件 4）。同じ PR で直せる V2 でも、直すのは修正の担当（`fix.implement`）であって、司令塔が代わりに直すことはしない。`run_roles.py` で修正を依頼できるのは review-fix-planning のサイクルの中だけで、今の版には run と run の間から依頼する経路が無い。検証が通らない merge commit は push して次の run に渡すこともできない（最終停止の条件 5）。この場合は、足すべき修正依頼の経路と再検証を持ち越しに書く。
-        - 5 節と同じく `git fetch origin <baseRefName>` の後に `refs/remotes/origin/<baseRefName>` を読み直す。fetch・SHA の読み取りに失敗したら 5 節の原因ごとの照合を行い、base が変わって 1 節に戻る場合も、5 節の最終停止の条件 2・3 に当たる場合も、先に 7 節で戻す。先端を読み直せて `BASE_SHA` から進んでいて 6 節の「base が進んでいたとき」の回数が残っていれば、7 節で戻して 5 節からやり直す。base のやり直しには数えるが、取り込みの回数には数えない。先端が進んでいないか、やり直しを使い切ったなら、base の修正を待つほかに正規の手段が無いため、7 節で戻して止まる（上記の最終停止の条件 4・5）。
+        - どちらでもなくても、この手順では直さない。base 側または PR の差分に無い箇所の変更が要り、12 節の禁止と 10 節のレビューの関門が定める範囲の外である（最終停止の条件 4）。同じ PR で直せる V2 でも、直すのは修正の担当（`fix.implement`）であって、司令塔が代わりに直すことはしない。`run_roles.py` で修正を依頼できるのは review-fix-planning のサイクルの中だけである。検証が通らない merge commit は push しない。担当・検証の条件を守って原因を解消できる別の方法を探す。
+        - 5 節と同じく `git fetch origin <baseRefName>` の後に `refs/remotes/origin/<baseRefName>` を読み直す。fetch・SHA の読み取りに失敗したら 5 節の原因ごとの照合を行い、base が変わって 1 節に戻る場合も、5 節の最終停止の条件 2・3 に当たる場合も、先に 7 節で戻す。先端を読み直せて `BASE_SHA` から進んでいて 6 節の「base が進んでいたとき」の回数が残っていれば、7 節で戻して 5 節からやり直す。base のやり直しには数えるが、取り込みの回数には数えない。先端が進んでいないか、やり直しを使い切ったなら、7 節で戻す。是正を尽くしても 12 節の禁止や担当の指定を守って直せなければ、その根拠を記録する（条件 4）。
      5. base だけでは失敗せず、解消・追随の範囲で直せない（base 側の変更か PR の差分に無い箇所の修正が要る）なら、6 節の食い違いとして 7 節で戻して止まる（最終停止の条件 4）。
    - 検証は省かず、入口やプロファイルを軽いものに変えない。
 4. **公開前の秘密検査（秘密検査を要する登録先だけ）**: commit 後・push 前に `repository-ownership` の `scan_before_push <name> origin <baseRefName>` を実行する。マージ commit で入った内容も検査する。検査範囲は、PR の base（`origin/<baseRefName>`）から HEAD までである。`main` 以外の base に向けた PR も、その base を渡して検査する。検査した commit SHA をそのまま push に使う。base 設定が無い登録先は、その規則の検査手順（`scan_commit_range` を使う）に従う。検査を緩めない。
@@ -261,7 +261,7 @@ push の後は、9 節の照合を通したうえで、同じ起動（issue-to-p
 - `--controller-runtime`・`--controller-model` には、前の run の `run.json` の `controller` の `runtime`・`model` をそのまま渡す（未観測の値も同じ）。モデルを取り直さない。
 - **未レビューの取り込みの引き継ぎ**: 取り込み以外の理由で新しい run を始めるときも、前の run の `run.json` に `base_merge` があれば、`status --run <前の run_dir>` の `cycles` から `cycle: 1` の記録を読む。`state` が `planning` または `ended` で、`reviewers` に `verdict: accepted` があれば、レビューが済んでいるので、新しい取り込みが無い限り `--base-merge` は付けない。1 サイクル目が無い（`cycle-begin` で止まったなど）か、レビューが済んでいなければ、`start` に同じ `--base-merge <base_merge.commit>` を渡す。同じ値を引き継いだ run は 1 節の取り込みの上限に重ねて数えない。
 - `--base-merge` は `--issue-number` と同じく、司令塔がこの手順で渡す内部の文脈である。issue-to-pr の `loop_args` には足さず、`check-options` の対象でもない。
-- `start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめる（親の checkout は対象リポジトリの commit を持たないことがあるため、ローカルの git ではなく API で読む）。`--base-merge` を終了コード 2 で拒否されたら、`reason` を読む。渡した値が 9 節で読み戻した merge commit（引き継ぎなら前の run で記録した `base_merge.commit`）の完全な SHA と違うなら、記録した値で 1 回だけ `start` を呼び直す。一時的な API の失敗なら間をおいて 1 回呼び直す。人にしかできない認証・権限が必要なら最終停止の条件 2。記録した値でも拒否され、`gh pr view` と祖先の照合で PR の HEAD がその merge commit を含まない（force push などで外された）と分かれば、他者の変更として止まる（最終停止の条件 3）。祖先や対象を確認できなければ、その根拠を記録して止まる（最終停止の条件 3）。正しい値・祖先関係を確認できても安全に引き継げる正規の経路が無ければ最終停止の条件 5。別の値を推測せず、未レビューの値を外して再開しない。
+- `start` は、値が完全な SHA で、対象リポジトリにある 2 つの親を持つ commit で、PR の HEAD の祖先（HEAD 自身を含む）であることを GitHub API で確かめる（親の checkout は対象リポジトリの commit を持たないことがあるため、ローカルの git ではなく API で読む）。`--base-merge` を終了コード 2 で拒否されたら、`reason` を読む。渡した値が 9 節で読み戻した merge commit（引き継ぎなら前の run で記録した `base_merge.commit`）の完全な SHA と違うなら、記録した値で 1 回だけ `start` を呼び直す。一時的な API の失敗なら間をおいて 1 回呼び直す。人にしかできない認証・権限が必要なら最終停止の条件 2。記録した値でも拒否され、`gh pr view` と祖先の照合で PR の HEAD がその merge commit を含まない（force push などで外された）と分かれば、他者の変更として止まる（最終停止の条件 3）。祖先や対象を確認できなければ、その根拠を記録して止まる（最終停止の条件 3）。正しい値と祖先関係を確認できたら、履歴を維持できる別の是正を検討し、拒否された検査に戻る。別の値を推測せず、未レビューの値を外して再開しない。
 - 検査を通った値は `run.json` の `base_merge`（`commit` と `parents`）に保存し、その run のすべてのサイクルのレビュアーへの依頼文に入れる（merge commit は PR に残るため）。
 - `base_merge` のある run の 1 サイクル目は、同じ HEAD のレビューの成果がレビューディレクトリにあっても再利用しない（`review.mode` は `run`）。未照合の agy の成果の検出は `--fresh-review` と同じく行う。レビュアーは PR 全体の差分に加えて、`git rev-list --first-parent --merges <base_merge.commit> --not <base_merge.parents[1]>` が出す merge commit のすべてについて、`git show --remerge-diff <commit>` と 2 つの親（1 つ目が feature 側、2 つ目が base 側）を読み、競合の箇所で両側の変更が残っているか、追随で直した箇所が PR の差分の行だけを base の新しい形に合わせたもので、base 側の変更と PR の差分に無い箇所を変えていないかを確かめる。これがマージの前の関門である。
   - この式が出すのは PR の first-parent の履歴にある merge commit すべてで、最新の `base_merge.commit`、前の run が 1 サイクル目の `cycle-begin` の競合でレビューを経ずに終わった取り込み、前の起動・手動の取り込みを含む。base 以外の branch を取り込んだ merge commit が含まれることもあるが、多めに出た分も読む。件数は 1 節の上限では決まらない（上限は 1 回の起動の中の回数で、取り込みは起動をまたいで branch に積まれる）ので、出力をすべて読む。
@@ -274,7 +274,7 @@ push の後は、9 節の照合を通したうえで、同じ起動（issue-to-p
 
 手順のどこかで止まるときは、次を報告する。停止理由は `.agents/review-records.md` の書式（`permission|environment|external: <具体的な障害>`）に従う。
 
-- 共通規則の「最終停止の条件」の番号と具体的な条件、原因を判断した根拠、試した手段と結果、試せなかった手段と理由、保全した成果・資源、再開に要る具体的な条件。条件 5 なら今の版に無い操作・後続で足す操作と再検証・安全に閉じるために行った操作を分ける
+- 共通規則の「最終停止の条件」の番号と具体的な条件、原因を判断した根拠、試した手段と結果、試せなかった手段と理由、保全した成果・資源、再開に要る具体的な条件。
 - 取り込みの照合に使った base の ref と SHA、競合判定の結果（5 節の記録。取れなかった値や判定は未確認と書く）。6 節の照合で止まったときは、記録した SHA と、完全な名前（`refs/remotes/origin/<baseRefName>`）の値またはエラー・取り込もうとした SHA（`MERGE_HEAD`・`HEAD^2`）のうち読めた値を書く。短い名前と同名のローカル ref があればその名前を、base が進んでいた場合は取り込んだ SHA とその時点の先端を書く
 - 競合のファイル・箇所・両側の変更の要点（食い違いで止まるとき）
 - 現在の HEAD と `git status --porcelain`

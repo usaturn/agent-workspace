@@ -18,7 +18,7 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 BINDING_KEYS = ("run_id", "request_id", "agent_id", "role")
 # agent-runner の設定は担当名 self を予約しているので、設定上の担当がこの agent_id を名乗ることは無い
@@ -461,7 +461,7 @@ def _checked_candidates(
     return doc, reviewer, model, review_file
 
 
-def _matches_controller_self_record(
+def _matches_unobserved_record(
     rec: _RunRecord,
     reviewer: Mapping[str, Any],
     *,
@@ -507,7 +507,7 @@ def _validate_controller_self_findings(
         raise ValueError(f"{path}: 対になるレビューファイル {review_file} がありません")
     findings_digest = _sha256(path)
     if any(
-        _matches_controller_self_record(
+        _matches_unobserved_record(
             rec,
             reviewer,
             reviewed_head=doc["reviewed_head"],
@@ -550,7 +550,7 @@ def _validate_controller_self_markdown(
         raise ValueError(f"{path}: 司令塔自身のレビューファイルに有効な reviewer.model がありません")
     digest = _sha256(path)
     if any(
-        _matches_controller_self_record(
+        _matches_unobserved_record(
             rec, reviewer, reviewed_head=execution.get("reviewed_head"), review_name=path.name, review_digest=digest
         )
         and _controller_self_findings_output_matches(rec, review_dir)
@@ -583,7 +583,7 @@ def validate_controller_self_pair(
     except OSError as error:
         raise ValueError(f"controller self-review artifacts are unreadable: {error}") from error
     if any(
-        _matches_controller_self_record(
+        _matches_unobserved_record(
             rec,
             reviewer,
             reviewed_head=document.get("reviewed_head"),
@@ -601,6 +601,16 @@ def validate_controller_self_pair(
     )
 
 
+class ReplacementCandidate(NamedTuple):
+    """固定版の一次担当が今の HEAD で置き換えられる対。まだ本人照合には通っていない。"""
+
+    head: str
+    agent: str
+    review: Path
+    review_sha256: str
+    findings_sha256: str
+
+
 def _validate_runner_findings(
     path: Path,
     raw_doc: dict[str, Any] | None,
@@ -610,7 +620,8 @@ def _validate_runner_findings(
     pr_number: int,
     records: list[_RunRecord],
     runtimes: Mapping[str, str],
-) -> None:
+    candidate: ReplacementCandidate | None,
+) -> _RunRecord | None:
     doc, reviewer, model, review_file = _checked_candidates(
         path, raw_doc, read_error, repository=repository, pr_number=pr_number, label="runner 照合対象の"
     )
@@ -647,7 +658,34 @@ def _validate_runner_findings(
         if rec.outputs.get("findings_sha256") != digest:
             continue
         if rec.runner_identity == (model, session_id):
-            return
+            return None
+    # 取り直しの対象は、同じ要求を指す成功記録が一意で runner だけが欠ける対に限定する。
+    if (
+        candidate is not None
+        and reviewed_head == candidate.head
+        and candidate.agent == agent_id
+        and provenance.get("role") == "inspect"
+        and runtimes.get(agent_id) == runtime
+        and candidate.review == path.parent.parent / review_file
+        and digest == candidate.findings_sha256
+    ):
+        binding = _extract_binding(provenance)
+        matching = [rec for rec in records if rec.binding == binding]
+        if (
+            len(matching) == 1
+            and matching[0].document["review_kind"] == "pr_head"
+            and matching[0].document["pr_head"] == candidate.head
+            and _matches_unobserved_record(
+                matching[0],
+                reviewer,
+                reviewed_head=reviewed_head,
+                review_name=review_file,
+                review_digest=candidate.review_sha256,
+                findings_rel=expected_rel,
+                findings_digest=digest,
+            )
+        ):
+            return matching[0]
     raise ValueError(f"{path}: 対応する停止確認済み成功の {runtime} 実行記録・ハッシュ・session の一致がありません")
 
 
@@ -658,6 +696,7 @@ def _validate_runner_markdown(
     *,
     records: list[_RunRecord],
     runtimes: Mapping[str, str],
+    pending: _RunRecord | None,
 ) -> None:
     del text  # meta carries parsed reviewer & Review history outside fences
     runtime = meta.runtime
@@ -686,7 +725,7 @@ def _validate_runner_markdown(
             continue
         if not meta.matches_head(str(rec.document["reviewed_head"])):
             continue
-        if rec.runner_identity == (model, session_id):
+        if rec is pending or (pending is None and rec.runner_identity == (model, session_id)):
             return
     raise ValueError(f"{path}: 停止確認済み成功の {runtime} 実行記録とハッシュ・Review history が一致しません")
 
@@ -704,10 +743,38 @@ def validate_saved_sources(
     is_controller_self）は runtime の分類より先に分け、runtime を問わず runner 欄の無い成功した実行記録との
     一致を必須にする。それ以外の成果は従来どおり（外部担当の agy・Muse は runner の観測と照合する）。
     """
+    _check_sources(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes, candidates={})
+
+
+def validate_replacement_sources(
+    review_dir: Path,
+    *,
+    repository: str,
+    pr_number: int,
+    runtimes: Mapping[str, str],
+    candidates: Mapping[Path, ReplacementCandidate],
+) -> dict[Path, str]:
+    """取り直し前の全件照合。保留した両ファイルとそのハッシュを返す。計画前には使わない。"""
+    pending = _check_sources(
+        review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes, candidates=candidates
+    )
+    if not pending:
+        raise ValueError("取り直しの対象となる未観測の対がありません")
+    return pending
+
+
+def _check_sources(
+    review_dir: Path,
+    *,
+    repository: str,
+    pr_number: int,
+    runtimes: Mapping[str, str] | None,
+    candidates: Mapping[Path, ReplacementCandidate],
+) -> dict[Path, str]:
     if review_dir.is_symlink():
         raise ValueError(f"{review_dir}: symlink のレビューディレクトリは許可されません")
     if not review_dir.exists():
-        return
+        return {}
     if not review_dir.is_dir():
         raise ValueError(f"{review_dir}: レビューディレクトリがディレクトリではありません")
 
@@ -798,8 +865,11 @@ def validate_saved_sources(
         if not added:
             break
 
+    pending: dict[Path, _RunRecord] = {}
+    hashes: dict[Path, str] = {}
     for f_path, raw_doc, read_error in sorted(runner_findings, key=lambda item: item[0]):
-        _validate_runner_findings(
+        candidate = candidates.get(f_path)
+        record = _validate_runner_findings(
             f_path,
             raw_doc,
             read_error,
@@ -807,8 +877,18 @@ def validate_saved_sources(
             pr_number=pr_number,
             records=records,
             runtimes=runtimes_map,
+            candidate=candidate,
         )
+        if record is not None and candidate is not None:
+            if candidate.review.name in controller_md_names or candidate.review.name not in md_by_name:
+                raise ValueError(f"{f_path}: 一次担当の本文と対応していません")
+            pending[candidate.review] = record
+            hashes[candidate.review] = candidate.review_sha256
+            hashes[f_path] = candidate.findings_sha256
 
     for md_path, meta, text in md_files:
         if md_path.name in required_md_names and md_path.name not in controller_md_names:
-            _validate_runner_markdown(md_path, meta, text, records=records, runtimes=runtimes_map)
+            _validate_runner_markdown(
+                md_path, meta, text, records=records, runtimes=runtimes_map, pending=pending.get(md_path)
+            )
+    return hashes

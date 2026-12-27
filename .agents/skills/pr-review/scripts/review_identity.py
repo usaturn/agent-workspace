@@ -1630,6 +1630,15 @@ def validate_saved_sources(review_dir: Path, *, repository: str, pr_number: int,
     source_identity.validate_saved_sources(review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes)
 
 
+def validate_replacement_sources(
+    review_dir: Path, *, repository: str, pr_number: int, config: Config, candidates: Mapping[Path, Any]
+) -> dict[Path, str]:
+    runtimes = {agent_id: agent.runtime for agent_id, agent in config.agents.items()}
+    return source_identity.validate_replacement_sources(
+        review_dir, repository=repository, pr_number=pr_number, runtimes=runtimes, candidates=candidates
+    )
+
+
 def _observed_or_none(value: str | None) -> str | None:
     return None if value is None or value == "unknown" else value
 

@@ -32,7 +32,7 @@
    - `session`: ランタイムのセッション ID。Claude Code では `CLAUDE_CODE_SESSION_ID` の値を書く。取れなければ `null`。`post` はこの ID でセッション記録を探し、run の期間内の司令塔のトークン数を読み取る。司令塔はトークン数を計算して request に書かない
    - `outcome`: `pr_created`・`merged`・`stopped`
    - `tasks`: 計測した主要 Task/phase の `{"name": ..., "minutes": ...}` の配列。`TASK_RECORD` の依頼回数・担当の所要時間はここへ足さず、能動時間に二重加算しない。会話の中の自然文で再開してオプションを引き継いだときは、1 章の「会話の中の自然文による再開」の「記録」にある文の形と実測時間で 1 件を加える。この run で Plan レビューを見送ったときは、「Plan のレビュー」の 10 の形で 1 件を加える。
-   - `stops`: 停止の `{"reason": ..., "kind": "expected" | "unexpected", "stage": ...}` の配列（停止が無ければ空）。`stage` は `.agents/issue-format.md` の 6 章「停止の段階」の表から、止まった工程に対応する値を選ぶ。`stage` が欠けているか `null` の停止があると、`post` は GitHub を読み書きする前に `failed`（`rejection.kind: stop_stage`）を返す
+   - `stops`: 停止の `{"reason": ..., "kind": "expected" | "unexpected", "stage": ...}` の配列（停止が無ければ空）。最終停止の `reason` には、原因と根拠、試した方法と結果、代替策を妨げる具体的な制約、保全先、続行の条件を秘密を除いて書く。本人にしかできない操作や判断があれば明記する。`stage` は `.agents/issue-format.md` の 6 章「停止の段階」の表から、止まった工程に対応する値を選ぶ。`stage` が欠けているか `null` の停止があると、`post` は GitHub を読み書きする前に `failed`（`rejection.kind: stop_stage`）を返す
    - `resumes`: 4 章の準備で数えた累計。`review_cycles`: `loop-chain` の `cycles_used`（整数。作り直した run を含むサイクルの合計）。ループが無ければ `null`。終端にできず連鎖に記録できない run があるときは、ledger を閉じる前に `loop-chain-status --current-run <run_dir>` で観測した合計を使い、観測値であることを報告する。合計を取得できなければ `null` とし、取得不能の理由を最終報告に書く
    - `pr`: PR が存在するとき（作成済みで未マージの停止を含む）はその URL、存在しない・観測できないときは `null`。`pr_created`・`merged` は URL が必須
 3. **post:** 出力先はまだ存在しないパスにする。`post` は原則 1 回だけ実行する。例外は次の 3 つで、それぞれ同じ run で 1 回までとし、別々に数える。実行し直すときは前の出力を残し、次の番号の出力先（`$RECORD_OUT/attempt-<n+1>`）を `--output-dir` に渡す。それ以外の再実行や再帰実行はしない。
