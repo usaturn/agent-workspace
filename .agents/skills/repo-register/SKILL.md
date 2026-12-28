@@ -93,9 +93,13 @@ helper は記録のリポジトリと GitHub の ID を照合し、Actions が�
 |---|---|
 | `0` | 標準出力に JSON。`status: "completed"`、`repo`、`name`、`pr_url`、`merged`（`main` に入った登録の SHA）、`main_head`（更新後の main worktree の HEAD）、`clone`、`checks`、`verify_command`、`verify_cwd`、`registration_worktree`、`state`（`register.json` の完全パス）、`warnings`。最終報告へ進む。 |
 | `1` | 標準出力に JSON。`status: "failed"`、`stage`、`reason`、`state`（記録の予定先を含む）、`work_dir`、`next`。PR の URL が分かる場合は `pr_url`、警告があれば `warnings` も出る。理由を確認して下の停止・再試行の条件に従う。 |
-| `2` | 入力の拒否。標準出力の JSON（`status: "rejected"`、`reason`）、または引数が不足・不正な場合は標準エラーの usage を確認する。下記の初回保存前の登録名重複を除き、理由を報告して止まる。 |
+| `2` | 入力の拒否。標準出力の JSON（`status: "rejected"`、`reason`）、または引数が不足・不正な場合は標準エラーの usage を確認する。下記の初回保存前の登録名・clone 先の競合を除き、理由を報告して止まる。 |
 
-初回は取得した `origin/main` で登録の重複を確認し、`register.json` の保存前に拒否する。同じリポジトリが登録済みなら別名で登録しない。プロジェクト名・ワークスペース名との重複で拒否され、まだ記録がない場合だけ、同じ依頼で未使用の別名を AskUserQuestion で尋ねる。回答を「入力をそろえる」の 5 で確認し、同じ `--work-dir` で `--project-name` を指定して登録をやり直す。回答がなければ記録と再開方法を伝えて止まる。
+初回は `register.json` を保存する前に、取得した `origin/main` の一覧と親の main worktree の `projects/<登録名>` を確認する。同じリポジトリが登録済みなら別名で登録しない。clone 先が未作成または空のディレクトリなら使用できる。対象リポジトリの checkout も未コミットの変更がなければ再利用できる。
+
+登録名の重複や clone 先の競合で拒否され、まだ `register.json` がない場合だけ、同じ依頼で未使用の別名を AskUserQuestion で尋ねる。別の登録が同じパスを使っている場合や、clone 先に別のリポジトリ、未コミットの変更、ファイル、symlink などがある場合もこれに含む。回答を「入力をそろえる」の 5 で確認し、同じ `--work-dir` で `--project-name` を指定して登録をやり直す。回答がなければ記録と再開方法を伝えて止まる。
+
+`projects` 自体がファイルや symlink の場合や、checkout を確認できず `prepare-branch` で失敗した場合は、別名を尋ねず原因を報告する。原因の解消後に同じ入力で再開する。
 
 `1` でマージの条件を満たさず止まったときは、理由と PR の URL を報告して止まる。検証の失敗、差分の不一致、競合、取り込みの上限、秘密情報の検出、操作先や認証の不一致を再試行で通そうとしない。その場で再試行してよいのは、通信のタイムアウトなど、同じ入力で通りうる一時的な失敗に限る。`next` のコマンドを使い、同じ `--work-dir` と同じ入力で 1 回だけやり直す。再び失敗したら報告して止まる。利用者が原因を解消した後に再開する場合も `next` を使い、記録や履歴を手で書き換えない。
 
@@ -256,4 +260,4 @@ helper の結果で同じ確認を読むには `checks` を見る。各項目は
 
 ## ランタイムごとの違い
 
-Claude Code は `.claude/skills/repo-register` の相対リンクを経由して同じ本文を読む。Pi・Codex・Devin では本文の写しを置かない。AskUserQuestion が使えないランタイムでは、登録名の重複で別名を尋ね直す場合も含め、必要な入力を文章で尋ね、回答があるまで実行しない。長時間の監視方法は `monitoring-long-tasks` のランタイム別手順に従う。
+Claude Code は `.claude/skills/repo-register` の相対リンクを経由して同じ本文を読む。Pi・Codex・Devin では本文の写しを置かない。AskUserQuestion が使えないランタイムでは、登録名の重複や clone 先の競合で別名を尋ね直す場合も含め、必要な入力を文章で尋ね、回答があるまで実行しない。長時間の監視方法は `monitoring-long-tasks` のランタイム別手順に従う。

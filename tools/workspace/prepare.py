@@ -10,6 +10,7 @@ upstream remote は failed にする。1 件が failed でも残りのプロジ�
 
 import os
 import shlex
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
@@ -47,18 +48,21 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, errors="replace")
 
 
-def _inspect(entry: Entry) -> Outcome | None:
-    """既にある path を調べる。clone が要る（無い・空のディレクトリ）なら None を返す。"""
-    path = entry.path
+def inspect_checkout(name: str, path: Path, repo: str) -> Outcome | None:
+    """clone 先を変更せずに調べる。未作成または空なら None、再利用できれば present を返す。"""
 
     def outcome(state: State, detail: str) -> Outcome:
-        return Outcome(entry.name, path, state, detail)
+        return Outcome(name, path, state, detail)
 
-    if path.is_symlink():
-        return outcome("skipped", "symlink なので触らない")
-    if not path.exists():
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
         return None
-    if not path.is_dir():
+    except OSError as exc:
+        return outcome("failed", f"clone 先を確認できない: {exc}")
+    if stat.S_ISLNK(mode):
+        return outcome("skipped", "symlink なので触らない")
+    if not stat.S_ISDIR(mode):
         return outcome("skipped", "ディレクトリではないので触らない")
     try:
         if not (path / ".git").exists():
@@ -71,11 +75,11 @@ def _inspect(entry: Entry) -> Outcome | None:
     if top.returncode or Path(top.stdout.strip()).resolve() != path.resolve():
         return outcome("failed", f"git の checkout として読めない: {top.stderr.strip()}")
     url = _git(path, "config", "--get", "remote.origin.url").stdout.strip()
-    repo = repo_from_url(url) if url else None
-    if repo is None or repo.casefold() != entry.repo.casefold():
+    actual = repo_from_url(url) if url else None
+    if actual is None or actual.casefold() != repo.casefold():
         shown = redact_url(url) if url else "未設定"
-        return outcome("skipped", f"origin が {shown} で、一覧の {entry.repo} と違うので触らない")
-    status = _git(path, "status", "--porcelain", "--untracked-files=all")
+        return outcome("skipped", f"origin が {shown} で、一覧の {repo} と違うので触らない")
+    status = _git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=all")
     if status.returncode:
         return outcome("failed", f"git status に失敗した: {status.stderr.strip()}")
     if status.stdout.strip():
@@ -183,7 +187,7 @@ def _run_setup(entry: Entry, log: Log) -> str | None:
 
 
 def _prepare_one(entry: Entry, log: Log) -> Outcome:
-    inspected = _inspect(entry)
+    inspected = inspect_checkout(entry.name, entry.path, entry.repo)
     if inspected is not None and inspected.state != "present":
         return inspected
     state: State = "present"

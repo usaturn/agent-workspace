@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from tools.test_support.repos import Workspace, create_workspace
+from tools.workspace import load_registry, which
 from tools.workspace.registry import parse_registry
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "register_repo.py"
@@ -146,7 +147,11 @@ def registration_fixture(tmp_path: Path, gitconfig: Path) -> tuple[Workspace, Pa
     source = tmp_path / "new-repo"
     remote = tmp_path / "new-repo.git"
     git(tmp_path, "init", "-b", "main", str(source))
-    git(source, "commit", "--allow-empty", "-m", "Initial commit")
+    project_verify = source / "scripts/verify.sh"
+    project_verify.parent.mkdir()
+    shutil.copy(verify, project_verify)
+    git(source, "add", "scripts/verify.sh")
+    git(source, "commit", "-m", "Initial commit")
     git(tmp_path, "clone", "--bare", str(source), str(remote))
     git(
         tmp_path,
@@ -183,6 +188,46 @@ def registration_fixture(tmp_path: Path, gitconfig: Path) -> tuple[Workspace, Pa
     )
     ws_repo = parse_registry(ws.registry.read_text(encoding="utf-8")).workspace.repo
     return ws, work, FakeGh(ws, ws_repo)
+
+
+def register_alias(gh: FakeGh, work: Path, name: str) -> tuple[int, dict[str, object]]:
+    gh.files[1]["filename"] = f".agents/projects/{name}.md"
+    return register_repo.execute(["--work-dir", str(work), "--project-name", name], gh=gh, workspace_root=gh.ws.root)
+
+
+def test_other_checkout_allows_another_name(tmp_path: Path, isolated_git: Path) -> None:
+    ws, work, gh = registration_fixture(tmp_path, isolated_git)
+    occupied = ws.root / "projects/occupied"
+    git(tmp_path, "clone", str(ws.origin), str(occupied))
+    git(occupied, "remote", "set-url", "origin", "https://github.com/usaturn/other.git")
+    original = (occupied / "projects.toml").read_bytes()
+
+    code, result = register_alias(gh, work, "occupied")
+    assert code == 2, result
+    assert not (work / "register.json").exists()
+    assert gh.branch is None
+
+    code, result = register_alias(gh, work, "available")
+    assert code == 0, result
+    clone = ws.root / "projects/available"
+    located = which(load_registry(ws.registry), clone)
+    assert located.checkout == clone and located.entry.repo == "usaturn/new-repo"
+    assert (occupied / "projects.toml").read_bytes() == original
+
+
+def test_registered_path_blocks_the_name(tmp_path: Path, isolated_git: Path) -> None:
+    _, work, gh = registration_fixture(tmp_path, isolated_git)
+    # 親の checkout は古いまま、取り込み先だけで別の登録がパスを使い始める。
+    update = tmp_path / "update-ws"
+    with (update / "projects.toml").open("a", encoding="utf-8") as registry:
+        registry.write('\n[projects.other]\nrepo = "usaturn/other"\nverify = "true"\npath = "projects/reserved"\n')
+    git(update, "commit", "-m", "Reserve a clone path", "--", "projects.toml")
+    git(update, "push", "origin", "HEAD:refs/heads/main")
+
+    code, result = register_alias(gh, work, "reserved")
+    assert code == 2, result
+    assert not (work / "register.json").exists()
+    assert gh.branch is None
 
 
 def test_skipped_required_check_reports_the_pr_and_never_moves_main(tmp_path: Path, isolated_git: Path) -> None:
