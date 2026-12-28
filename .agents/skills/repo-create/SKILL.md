@@ -1,15 +1,15 @@
 ---
 name: repo-create
-description: usaturn 配下に新しい開発リポジトリを作る依頼に使う。GitHub Actions を無効にし、秘密検査を通った雛形の初回 commit を main に置く。ワークスペースへの登録、既存のリポジトリの操作、ResoLoop 本体の作成には使わない。
+description: usaturn 配下に新しい開発リポジトリを作る依頼に使う。GitHub Actions を無効にし、秘密検査を通った雛形を main に置き、原則として同じ依頼で repo-register に引き継ぐ。既存のリポジトリの操作、ResoLoop 本体の作成には使わない。
 ---
 
 # 新しい開発リポジトリを作る
 
 ## 使う場面・使わない場面
 
-「新しい開発リポジトリを作って」と依頼されたときに使う。対象は `usaturn` 配下に作る新規リポジトリと、Actions の無効化、初回 commit の `main` への push まで。登録前に作業できるのはこの手順に限る。
+「新しい開発リポジトリを作って」と依頼されたら、`usaturn` 配下に作成し、続けてワークスペースへの登録と開発準備の確認まで進める。「作成のみ」「登録は後で」と明示された場合は初回 push で終了する。登録だけの依頼や登録の再開は [repo-register](../repo-register/SKILL.md) で扱う。
 
-ワークスペースへの登録（`projects.toml` の変更や `prepare`）、既存のリポジトリ（fork を含む）の操作、ResoLoop 本体の作成には使わない。登録済みのリポジトリ名、`create-reso-world`、`resoloop`、すでに `projects/<name>` がある名前も対象外とする。
+既存のリポジトリ（fork を含む）の操作、ResoLoop 本体の作成には使わない。登録済みのリポジトリ名、`create-reso-world`、`resoloop`、すでに `projects/<name>` がある名前も対象外とする。
 
 ## 入力をそろえる
 
@@ -17,7 +17,7 @@ description: usaturn 配下に新しい開発リポジトリを作る依頼に�
 - **公開範囲（`public` / `private`）が未指定なら AskUserQuestion で尋ね、回答を得るまでは作業領域の作成や実行に進まない。`public` と推定しない。**
 - 種類（`--kind`）は、指定がなければ `generic`。検証入口（`--verify`）は、指定がなければ選んだ profile の `verify` を使う。
 - 指定済みの内容は尋ね直さない。owner は `usaturn` 固定（大文字・小文字は区別しない）。ほかの owner・organization を指定されたら、`usaturn` に読み替えず、作らずに断る。
-- 登録済みの名前、`create-reso-world`、`resoloop`、既存の `projects/<name>`、GitHub の同名リポジトリは helper が確認する。エージェントが `projects.toml` や GitHub などを調べて代わりに判定せず、helper の拒否（終了コード 2）に従う。
+- リポジトリ名の重複、対象外の名前、既存の `projects/<name>`、GitHub の同名リポジトリは作成 helper が判定する。後述の一覧の確認はワークスペースで使う登録名のために行い、作成の可否は helper の判定に従う。
 
 ## 作業領域を選ぶ
 
@@ -46,13 +46,25 @@ PARENT="$(uv run --no-project python .agents/scripts/agent_tmp.py root)"
    )
    ```
 
-2. 一致が 1 件で `completed_at` が入っていれば、helper を再実行しない。記録にあるリポジトリの URL（`create.html_url`）、`commit`、`state.json` の完全パスを報告し、同じ名前では作れないことを伝える。未完了なら、その `state.json` のあるディレクトリを `--work-dir` に再利用する。記録との入力の食い違いは helper が拒否するので、記録を書き換えたり別の作業領域を作って回避したりしない。
-3. 一致が 2 件以上なら実行せず、該当する `state.json` の完全パスの一覧を報告する。
-4. 一致がなければ、`uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-create` を実行し、出力された完全パスを `--work-dir` に使う。topic をリポジトリ名に変えない。
+2. 一致が 2 件以上なら実行せず、該当する `state.json` の完全パスをすべて報告して止まる。
+3. 一致が 1 件で `completed_at` が入っていれば、作成を繰り返さない。登録まで明示された場合やこの登録の再開と分かる場合だけ、同じ記録で「登録に引き継ぐ」へ進む。単に同じ名前での新規作成を依頼された場合は、重複、記録の URL（`create.html_url`）、`commit`、`state.json` の完全パスを報告し、`repo-register` の案内にとどめる。
+4. 新規または未完了で、今回登録する場合は次の「登録名を確認する」を済ませる。作成のみなら登録名は不要。
+5. 未完了なら `state.json` のあるディレクトリを `--work-dir` に再利用する。入力の食い違いを記録の変更や別の作業領域で回避しない。一致がなければ、`uv run --no-project python .agents/scripts/agent_tmp.py mkdir repo-create` が出力した完全パスを使う。topic をリポジトリ名に変えない。
+
+## 登録名を確認する
+
+親の main worktree の一覧を取得する。取得に失敗したら作成に進まない。
+
+```bash
+uv run --project "$PARENT/tools/devenv" --locked python -m tools.workspace \
+  --registry "$PARENT/projects.toml" list
+```
+
+対象の `usaturn/<リポジトリ名>` が一覧の `repo` にあれば（大文字・小文字は区別しない）、別名を尋ねず作成 helper の判定に従う。それ以外では、利用者が明示した登録名、指定がなければ owner を除いた元のリポジトリ名を候補にする。`[a-z0-9][a-z0-9-]*` に合わないか、ワークスペースを含む一覧の `name` と重複するなら、AskUserQuestion で未使用の別名を尋ね、回答にも同じ確認を行う。小文字化や記号の置き換えで補わない。別名は登録時だけ `--project-name` で渡す。
 
 ## 実行する
 
-このスキルの手順中は、作ったリポジトリが `projects.toml` に未登録でも、`repository-ownership` の route check の対象にしない。リポジトリを操作するのは helper だけで、エージェントは作業領域の `repo/` を直接編集せず、commit や push も行わない。
+未登録の新しいリポジトリで `repository-ownership` の route check を省けるのは、作成 helper による初回 commit の push まで。エージェントは作業領域の `repo/` を直接編集せず、commit や push も行わない。
 
 `NAME`、`VISIBILITY`、`WORK_DIR` にそろえた値を入れ、次を実行する。種類・検証入口が指定されている場合は `--kind`・`--verify` を追加する。検証入口は `--verify "uv run pytest"` のように空白を含めて 1 引数で渡す。`--owner` は省略できるが、明示する場合は `usaturn` のみ指定できる。
 
@@ -64,22 +76,28 @@ uv run --project "$PARENT/tools/devenv" --locked python \
 
 helper は入力を確認し、雛形を生成してローカルで初回 commit を作り、その commit の全ファイルを Gitleaks で検査する。検査に成功した場合だけリポジトリを作る。作成の直前に owner・名前・公開範囲・Actions の設定（無効にする）を標準エラーに 1 回表示し、追加の確認は待たない。作成後は Actions を無効にし、設定を読み返して無効であると確かめてから、検査済みの SHA を `main` に push する。push には `gh` の認証を使うため、利用者が Git の credential helper を設定する必要はない。
 
-書き込み先は GitHub の今回作ったリポジトリに限る。移管・改名には追従せず、Git の実効の push 先が予定の URL と異なる場合も書き込まずに止まる。
+作成 helper の書き込み先は GitHub の今回作ったリポジトリに限る。移管・改名には追従せず、Git の実効の push 先が予定の URL と異なる場合も書き込まずに止まる。
 
 ## 終了コードに応じて対応する
 
-- **0:** 完了。結果の JSON をもとに最終報告へ進む。
+- **0:** 結果の JSON が `status: "completed"` であることを確かめ、「登録に引き継ぐ」へ進む。作成のみなら最終報告へ進む。
 - **1:** 段階の失敗。出力の `stage` と `reason` を確認する。やり直すときは `next` に従い、同じ入力と同じ `--work-dir` で実行する。その場で再試行してよいのは、ネットワーク障害、GitHub API の 5xx や rate limit、タイムアウトなど、同じ入力でやり直せば通りうる一時的な失敗に限る。再試行は 1 回までとし、同じ `stage` で再び失敗したら止まって報告する。
   `reason` が秘密情報の検出、認証ユーザーの不一致、操作先の不一致（移管・改名・別の commit）、Git の URL 書き換え、UTF-8 として読めないファイルなどを示す場合や、一時的な失敗と判断できない場合は、再試行せずに止まって報告する。利用者が原因を直してから、同じ `--work-dir` でやり直す。入力や状態を無理に変えて先に進めない。
 - **2:** 入力の拒否。JSON の `reason` または標準エラーの理由を伝えて止まる。
 
-どの終了コードでも、作成済みのリポジトリは削除しない。helper の代わりに `gh repo create` や `git push` を直接実行しない。
+作成が完了するまで登録を始めない。どの終了コードでも、作成済みのリポジトリは削除しない。helper の代わりに `gh repo create` や `git push` を直接実行しない。
+
+## 登録に引き継ぐ
+
+追加の依頼を待たず、ワークスペースの root で [repo-register](../repo-register/SKILL.md) を読み、その手順に従う。作成結果の `repo`、`work_dir`、`state`（`state.json` の完全パス）と指定された登録名を引き継ぐ。過去の完了記録から進む場合はその記録の対象・ディレクトリ・パスを使う。登録側の照合を省かず、同じ `--work-dir` で `register_repo.py` を実行する。
+
+登録 PR の検証・マージの判断、ワークスペースの更新、`prepare`、clone と確認用 worktree の振り分け・Issue 参照の確認まで登録側に任せる。新しいリポジトリの Actions やリリースを自動で有効にしない。
 
 ## 最終報告と作業領域の保持
 
-完了時は GitHub の URL、公開範囲、Actions が無効であること、初回 commit の SHA、`state.json` の完全パスを報告する。`warnings` があれば併せて伝える。失敗時は失敗した段階と理由、分かる範囲で作成済みの URL と記録のパスを伝える。
+作成成功時は GitHub の URL、公開範囲、Actions が無効であること、初回 commit の SHA、`state.json` の完全パスと警告を伝える。登録まで進めた場合は登録 PR の URL、clone 先の完全パス、確認結果を含む `repo-register` の最終報告とまとめる。作成のみなら後日 `repo-register` で登録できることを伝える。
 
-`state.json` と `repo/` を含む作業領域は、後続の登録（`repo-register`）で使うため、完了しても消さない。登録しないと利用者が決めたときだけ、このスキルで作業領域を削除してよい。その場合は作成時の完全パスを `uv run --no-project python .agents/scripts/agent_tmp.py rm "${WORK_DIR:?}"` に渡す。
+作成失敗時は段階と理由、分かる範囲で URL と記録のパスを伝える。登録途中で止まったら**作成済み**と明記し、登録の停止段階・理由、判明した PR の URL、記録と登録からの再開方法を伝える。作成のみの場合も含め、`state.json` と `repo/` のある作業領域は消さない。
 
 ## 用意している種類
 
@@ -93,7 +111,7 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 | `plugin` | ResoLoop プラグインの source リポジトリ | `./scripts/verify.sh` |
 
 - `--kind world` / `--kind item` は作品ごとに 1 つのリポジトリを作る。Dev Container の公開版 `resoloop` と uv を使い、生成時に `resoloop init` で設定・Flux・同梱スキルを用意する。制作済みの checkout に対して init をやり直さない。
-- 作成後、制作を始める場合は別の作業として `repo-register` で登録し、生成された `docs/production.md` に沿って常設の studio worktree を用意する。`resoloop init` が表示する直接の diff・apply は使わず、AW の `studio_worktree.py run` を使う。オフライン検証は `./scripts/verify.sh`。実機での操作・保存は別に確認する。
+- world・item も同じ手順で登録する。登録後、別途制作を依頼されたら、生成された `docs/production.md` に沿って常設の studio worktree を用意する。`resoloop init` が表示する直接の diff・apply は使わず、AW の `studio_worktree.py run` を使う。オフライン検証は `./scripts/verify.sh`。実機での操作・保存は別に確認する。
 - 外部ツールは Resonite の外で動くツール（`resoloop import`・`bundle` で取り出したものを変換するツール、Blender で変換するツールなど）。Resonite 内のツール（装備ツール・操作 UI・ProtoFlux）は item の種類で扱う。
 - 外部ツールの検証入口は、最初に `./scripts/check-common.sh` で、空白の誤りと、`.gitignore` の対象なのに追跡されているファイル（認証情報・`.resoloop/` の state・生成物）を検査する。ほかの言語の雛形は、`external-tool-<言語>`（`base = "external-tool"`）として足し、`scripts/verify.sh` で `check-common.sh` の後に言語の検査を続ける。
 - `external-tool-python` は生成時に `uv lock` と `uv sync` を実行するため、ネットワークが必要。リポジトリ名から配布名と import 名を作り、末尾の区切り文字と import 名の数字始まりを補正する。配布名は依存の配布名との重複を、import 名は Python の予約語・ソフトキーワード、起動時に読み込まれる名前、雛形の最上位のディレクトリ名、検証用の Python 環境で見つかるモジュール名との重複を避ける。実際の名前の対応は生成した `docs/development.md` に書く。
@@ -160,4 +178,4 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 
 ## ランタイムごとの違い
 
-AskUserQuestion がないランタイムでは、公開範囲が未指定なら「公開範囲は `public` と `private` のどちらですか？」と文章で尋ね、そのターンでは止まる。回答があるまで実行しない。
+AskUserQuestion がないランタイムでは、公開範囲や登録名の確認が必要なら文章で尋ね、回答があるまで実行しない。

@@ -19,7 +19,7 @@ world の中や作業用の領域で作った外部ツールの試作を、`repo
 ## 3. リポジトリを作って登録する
 
 1. `repo-create` で、言語に合う種類（`external-tool-python`、言語を決めていなければ `external-tool`）を指定してリポジトリを作る。Actions は無効になり、初回 commit は雛形だけになる。
-2. `repo-register` で登録し、`prepare` で clone する。
+2. 続けて実行される `repo-register` の結果で登録と clone 先を確認する。作成のみで終えた場合や登録が途中で止まった場合は、同じ作成記録で `repo-register` を完了してから移行に進む。
 
 ## 4. ファイルを移す
 

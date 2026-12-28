@@ -7,7 +7,7 @@
 
 ## 制作開始
 
-1. agent-workspace（AW）の root で、作成済みのこのリポジトリを `repo-register` で登録する。AW の `.agents/projects/resoloop.md`「同梱スキル」に従い、CLI と同じ版を専用ディレクトリへ同期し、AW root から Claude Code の `--add-dir` または Pi の `--skill` で読み込む。
+1. agent-workspace（AW）への登録と clone 先を確認する。作成時に登録を終えていない場合だけ、AW の root で同じ作成記録を使って `repo-register` を完了する。AW の `.agents/projects/resoloop.md`「同梱スキル」に従い、CLI と同じ版を専用ディレクトリへ同期し、AW root から Claude Code の `--add-dir` または Pi の `--skill` で読み込む。
 2. AW の root から、その登録名を指定して常設 studio worktree を用意する。すでに存在する場合は再作成せず、管理されている worktree を使う。
 
    ```bash
