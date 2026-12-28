@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -39,9 +40,11 @@ from tools.workspace import (  # noqa: E402
     which,
 )
 from tools.workspace.git import main_worktree, origin_url, repo_from_url, toplevel  # noqa: E402
+from tools.workspace.prepare import inspect_checkout  # noqa: E402
 from tools.workspace.registry import (  # noqa: E402
     NAME_PATTERN,
     ProjectSection,
+    RegistryFile,
     WorkspaceSection,
     parse_registry,
     workspace_name,
@@ -433,6 +436,34 @@ def _assert_diff(path: Path, base: str, head: str, inputs: Inputs, *, stage: str
         raise StageFailed(stage, "差分が登録の一覧と規則ファイルの 2 パスだけではありません")
 
 
+def _check_registration_target(root: Path, registry: RegistryFile, inputs: Inputs) -> None:
+    """登録名を固定する前に、取り込み先の一覧と親 worktree の clone 先を照合する。"""
+    if any(project.repo.casefold() == inputs.repo.casefold() for project in registry.projects.values()):
+        raise Rejected(f"{inputs.repo} は既に登録されています")
+
+    projects = root / "projects"
+    with suppress(FileNotFoundError):
+        if not stat.S_ISDIR(projects.lstat().st_mode):
+            raise StageFailed("prepare-branch", f"clone 先の親が実ディレクトリではありません: {projects}")
+
+    name = inputs.name
+    if name in registry.projects or name == workspace_name(registry.workspace.repo):
+        raise Rejected(f"登録名 {name} は使用済みです。未使用の別名を --project-name で指定してください")
+    # 既定のパス同士は同名のときだけ重なる。別の名前でも明示した path が重なることがある。
+    clone = projects / name
+    if any(project.path == f"projects/{name}" for project in registry.projects.values()):
+        raise Rejected(f"登録済みのパスです: {clone}。未使用の別名を --project-name で指定してください")
+
+    inspected = inspect_checkout(name, clone, inputs.repo)
+    if inspected is None:
+        return
+    if inspected.state == "skipped":
+        raise Rejected(f"clone 先を使用できません: {clone}。未使用の別名を --project-name で指定してください")
+    # 登録後の which はローカル設定から origin を一意に決められることも求める。
+    if inspected.state != "present" or not _same_repo(repo_from_url(origin_url(clone)), inputs.repo):
+        raise StageFailed("prepare-branch", f"clone 先の checkout を確認できません: {clone}")
+
+
 def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bool) -> None:
     stage = "prepare-branch"
     path = Path(state.worktree)
@@ -448,13 +479,8 @@ def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bo
     if new:
         git(root, "fetch", "--no-tags", "origin", "main", stage=stage)
         state.base = git(root, "rev-parse", "--verify", ORIGIN_MAIN, stage=stage).strip()
-        # 初回の保存で登録名が固定される前に、取り込み先での重複を確かめる。
         registry = parse_registry(git(root, "show", f"{state.base}:{REGISTRY_PATH}", stage=stage))
-        if any(project.repo.casefold() == state.inputs.repo.casefold() for project in registry.projects.values()):
-            raise Rejected(f"{state.inputs.repo} は既に登録されています")
-        name = state.inputs.name
-        if name in registry.projects or name == workspace_name(registry.workspace.repo):
-            raise Rejected(f"登録名 {name} は使用済みです。未使用の別名を --project-name で指定してください")
+        _check_registration_target(root, registry, state.inputs)
         if has_branch or has_path:
             raise StageFailed(stage, "記録にない同名の branch または worktree が既にあります")
         with _stage(stage, "worktree 作成前の予定の記録"):
