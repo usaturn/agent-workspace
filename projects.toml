@@ -340,3 +340,9 @@ repo = "usaturn/satasupe-knowledge-base"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.garden-order-knowledge-base]
+repo = "usaturn/garden-order-knowledge-base"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
