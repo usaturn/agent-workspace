@@ -126,7 +126,7 @@ uv run --project "$TOOL_ROOT/tools/devenv" --locked python "$TOOL_ROOT/.agents/s
 - 登録の可否、残骸の扱い、削除の判断を質問しない
 - 登録は、そのリポジトリで開発を続けると決めた人が、別の依頼として行う
 
-例外は、`repo-create` スキルが作ったばかりのリポジトリで同スキルの手順（初回 commit の push まで）を行う場合だけで、AGENTS.md と `.agents/skills/repo-create/SKILL.md` に定義する。
+例外は [repo-create](../repo-create/SKILL.md) で今回 `usaturn` 配下に新規作成する場合だけ。登録前にそのリポジトリ内で行えるのは同スキルの初回 commit の push まで。成功したら「作成のみ」「登録は後で」の指定がない限り、同じ依頼でワークスペース側の [repo-register](../repo-register/SKILL.md) に作成記録を引き継ぎ、登録後の確認まで進める。未登録の checkout を見つけただけでは登録を始めない。
 
 登録の判断は、リポジトリの状態で先に決まることが多い。archived である、README が利用終了を宣言している、移行の記録で「操作しない」と決まっている、といった根拠があれば、尋ねるまでもなく「対象外」である。
 

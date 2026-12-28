@@ -39,7 +39,13 @@ from tools.workspace import (  # noqa: E402
     which,
 )
 from tools.workspace.git import main_worktree, origin_url, repo_from_url, toplevel  # noqa: E402
-from tools.workspace.registry import NAME_PATTERN, ProjectSection, WorkspaceSection, parse_registry  # noqa: E402
+from tools.workspace.registry import (  # noqa: E402
+    NAME_PATTERN,
+    ProjectSection,
+    WorkspaceSection,
+    parse_registry,
+    workspace_name,
+)
 
 
 def _load_module(name: str, path: Path) -> ModuleType:
@@ -440,10 +446,17 @@ def _prepare_branch(root: Path, work_dir: Path, state: RegisterState, *, new: bo
     has_branch = existing == 0
     has_path = path.exists(follow_symlinks=False)
     if new:
-        if has_branch or has_path:
-            raise StageFailed(stage, "記録にない同名の branch または worktree が既にあります")
         git(root, "fetch", "--no-tags", "origin", "main", stage=stage)
         state.base = git(root, "rev-parse", "--verify", ORIGIN_MAIN, stage=stage).strip()
+        # 初回の保存で登録名が固定される前に、取り込み先での重複を確かめる。
+        registry = parse_registry(git(root, "show", f"{state.base}:{REGISTRY_PATH}", stage=stage))
+        if any(project.repo.casefold() == state.inputs.repo.casefold() for project in registry.projects.values()):
+            raise Rejected(f"{state.inputs.repo} は既に登録されています")
+        name = state.inputs.name
+        if name in registry.projects or name == workspace_name(registry.workspace.repo):
+            raise Rejected(f"登録名 {name} は使用済みです。未使用の別名を --project-name で指定してください")
+        if has_branch or has_path:
+            raise StageFailed(stage, "記録にない同名の branch または worktree が既にあります")
         with _stage(stage, "worktree 作成前の予定の記録"):
             save_register(work_dir, state)
     base = state.base
