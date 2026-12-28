@@ -334,3 +334,9 @@ repo = "usaturn/avatar-wardrobe"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.satasupe-knowledge-base]
+repo = "usaturn/satasupe-knowledge-base"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
