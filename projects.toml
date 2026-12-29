@@ -346,3 +346,9 @@ repo = "usaturn/garden-order-knowledge-base"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.tokyo-nova-knowledge-base]
+repo = "usaturn/tokyo-nova-knowledge-base"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
