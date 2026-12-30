@@ -16,8 +16,8 @@ source "$(dirname "$0")/claude-launcher-env.sh"
 for name in "${cc_launcher_unsets[@]}"; do
     [[ "$name" == -u ]] || unset -v "$name"
 done
-# 共通リストに無い、ほかのモデル provider のキーも渡さない。
-unset META_API_KEY GOOGLE_CLOUD_API_KEY
+# 共通リストに無い、ほかのモデル provider のキーも渡さない。この環境の文書や設定に名前が出てくるものを挙げる。
+unset META_API_KEY GOOGLE_CLOUD_API_KEY OPENAI_API_KEY XAI_API_KEY GEMINI_API_KEY VERTEX_AI_API_KEY CURSOR_API_KEY
 # 残っていると --effort より優先される。
 unset CLAUDE_CODE_EFFORT_LEVEL
 

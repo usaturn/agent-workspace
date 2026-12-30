@@ -4493,8 +4493,12 @@ Claude Code の接続先を Fireworks AI の Anthropic 互換 API に切り替�
 - `FIREWORKS_API_KEY` が未設定・空・空白だけなら、値を表示せずにエラーを出して終了コード 1 で止まり、
   `claude` は起動しない。空の Bearer では、保存済みの claude.ai の OAuth トークンが接続先へ送られうるためである
 - 親シェルにあるほかのモデル provider のキーやモデルの指定は、`claude-fireworks-exec` が外す
-  （`cc_launcher_unsets` の変数と `META_API_KEY`・`GOOGLE_CLOUD_API_KEY`）。関数を通さずに直接実行しても子に渡らない。
-  `CONTEXT7_API_KEY` など、モデルの provider ではないツールやサービスのキーは外さない
+  （`cc_launcher_unsets` の変数と、`META_API_KEY`・`GOOGLE_CLOUD_API_KEY`・`OPENAI_API_KEY`・`XAI_API_KEY`・
+  `GEMINI_API_KEY`・`VERTEX_AI_API_KEY`・`CURSOR_API_KEY`）。関数を通さずに直接実行しても子に渡らない
+- 次のものは外さないので、export していれば子に渡る。渡したくなければ、起動する前に `unset` する
+  - `CONTEXT7_API_KEY` など、モデルの provider ではないツールやサービスのキー
+  - `GOOGLE_APPLICATION_CREDENTIALS`・`GOOGLE_CLOUD_PROJECT` など、モデル以外でも使う Google Cloud の設定
+  - 上に挙げていない provider のキー
 
 ### 起動
 

@@ -504,6 +504,9 @@ test_cc_launcher_env_unsets() {
             HERDR_TEST_CLAUDE_DUMP="$log" HERDR_TEST_ARGS_DUMP="$args_dump" \
             HERDR_TEST_ARG=$'日本語\n次の行' HERDR_TEST_EXTRA='argument with spaces' \
             META_API_KEY=OTHER_PROVIDER_KEY GOOGLE_CLOUD_API_KEY=OTHER_PROVIDER_KEY \
+            OPENAI_API_KEY=OTHER_PROVIDER_KEY XAI_API_KEY=OTHER_PROVIDER_KEY \
+            GEMINI_API_KEY=OTHER_PROVIDER_KEY VERTEX_AI_API_KEY=OTHER_PROVIDER_KEY \
+            CURSOR_API_KEY=OTHER_PROVIDER_KEY \
             "${env_args[@]}"
         mapfile -d '' -t args_seen < "$args_dump"
         offset=$(( ${#args_seen[@]} - 2 ))
