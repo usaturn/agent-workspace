@@ -1,0 +1,36 @@
+#!/bin/bash -p
+# Fireworks AI の DeepSeek-V4.1-Flash-1214 で Claude Code を起動する（#1613）。
+# zsh の ccdfw / claude-fireworks と agent-runner で共有する。
+# bash -p で親の BASH_ENV や関数を読み込まない。
+set -euo pipefail
+
+# 空の Bearer で保存済みの Claude ログイン情報が使われないよう、起動前に確認する。
+key="${FIREWORKS_API_KEY-}"
+if ! (LC_ALL=C; [[ "$key" == *[[:graph:]]* ]]); then
+    echo 'claude-fireworks-exec: FIREWORKS_API_KEY を設定してください。' >&2
+    exit 1
+fi
+
+# キーを env の引数に載せず、共通リストの「-u 変数名」をこのシェルで適用する。
+source "$(dirname "$0")/claude-launcher-env.sh"
+for name in "${cc_launcher_unsets[@]}"; do
+    [[ "$name" == -u ]] || unset -v "$name"
+done
+# 共通リストに無い、ほかのモデル provider のキーも渡さない。この環境の文書や設定に名前が出てくるものを挙げる。
+unset META_API_KEY GOOGLE_CLOUD_API_KEY OPENAI_API_KEY XAI_API_KEY GEMINI_API_KEY VERTEX_AI_API_KEY CURSOR_API_KEY
+# 残っていると --effort より優先される。
+unset CLAUDE_CODE_EFFORT_LEVEL
+
+export ANTHROPIC_BASE_URL=https://api.fireworks.ai/inference
+export ANTHROPIC_AUTH_TOKEN="$key"
+unset key
+# モデルを変えるときは agent-runner.toml の claude-code_fireworks_* の model も揃える。
+# [1m] は Claude Code が 1M コンテキストとして扱うための印で、送信時には外れる。
+export ANTHROPIC_MODEL='accounts/fireworks/models/deepseek-v4p1-flash-1214[1m]'
+export ANTHROPIC_DEFAULT_FABLE_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="$ANTHROPIC_MODEL"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="$ANTHROPIC_MODEL"
+export ENABLE_CLAUDEAI_MCP_SERVERS=false
+export CLAUDE_CODE_MAX_OUTPUT_TOKENS=65536
+exec claude --effort high "$@"

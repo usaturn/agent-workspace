@@ -171,6 +171,18 @@ provider = "ollama"
 effort = "high"
 env = ["HOME", "PATH", "OLLAMA_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
 
+# claude-fireworks-exec（.devcontainer/claude-fireworks-exec。Rebuild で ~/.local/bin に配置）で Fireworks AI につなぐ（#1613）。
+# model は tier の別名ではなくモデル ID を書く。opus などにすると、exclude_same_model_as を指定した役割間で、
+# 同じ別名の別モデルの agent と重複扱いになる。モデルを変えるときは claude-fireworks-exec の ANTHROPIC_MODEL も揃える。
+[agents.claude-code_fireworks_deepseek4-flash_high]
+runtime = "claude-code"
+command = ["claude-fireworks-exec"]
+model = "accounts/fireworks/models/deepseek-v4p1-flash-1214[1m]"
+model_key = "deepseek-v4.1-flash"
+provider = "fireworks"
+effort = "high"
+env = ["HOME", "PATH", "FIREWORKS_API_KEY", "RESOLOOP_SCREENSHOTS_DIR", "RESONITE_MANAGED_DATA_PATH", "RESOLOOP_TEXTURE_TRANSFER", "PLAYWRIGHT_BROWSERS_PATH"]
+
 # claude-alibaba-exec（.devcontainer/claude-alibaba-exec。Rebuild で ~/.local/bin に配置）で
 # Alibaba Cloud Model Studio の Token Plan につなぐ。モデルの対応は zshrc.txt の ccda と揃える
 # （fable・opus は qwen4-max-preview、sonnet・haiku は qwen3.8-flash）。tier のモデルを分けたら

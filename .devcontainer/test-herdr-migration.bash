@@ -12,6 +12,9 @@ LAUNCH_WORKSPACE_ROOT="${TEST_ROOT}/launch-workspaces"
 LAUNCH_WORKSPACE_DIR="${LAUNCH_WORKSPACE_ROOT}/repo"
 mkdir -p "$LAUNCH_WORKSPACE_DIR"
 
+# 利用者が export した本物のキーを、子の環境を書き出すログに残さない。どのテストも親の環境を引き継ぐので、
+# 除外リストに頼らず、最初にダミー値へ置き換える（#1613）。
+export FIREWORKS_API_KEY=POLLUTED_FIREWORKS_API_KEY
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 extract_cc_launcher_unsets() {
     sed -n '/^typeset -a cc_launcher_unsets=(/,/^)/p' "$1" \
@@ -444,7 +447,7 @@ test_installer_keeps_existing_herdr_config() {
 # なることも確かめる。別のキーが選ばれると別のワークスペースのキーが黙って使われうる。
 # ANTHROPIC_AUTH_TOKEN が空だと claude.ai の OAuth が接続先へ送られうる。
 # ccda も子の ANTHROPIC_AUTH_TOKEN が MAAS_ANTHROPIC_TOKEN の値になることを確かめる。空なら同じく
-# claude.ai の OAuth が接続先へ送られうる。
+# claude.ai の OAuth が接続先へ送られうる。ccdfw も FIREWORKS_API_KEY について同じことを確かめる。
 # ccdol の子は claude-ollama-exec を経由するので、テスト用 HOME に実行可能ファイルを置く。
 test_cc_launcher_env_unsets() {
     local test_home="${TEST_ROOT}/home-cc-launcher"
@@ -452,6 +455,7 @@ test_cc_launcher_env_unsets() {
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opencode-go-kimi-exec" "$test_home/.local/bin/"
     install_ollama_exec "$test_home"
     install -m 0755 "${REPO_ROOT}/.devcontainer/claude-opendesign-go-exec" "$test_home/.local/bin/claude-opendesign-go-exec"
+    install -m 0755 "${REPO_ROOT}/.devcontainer/claude-fireworks-exec" "$test_home/.local/bin/"
     install -m 0644 "${REPO_ROOT}/.devcontainer/claude-launcher-env.sh" "$test_home/.local/bin/claude-launcher-env.sh"
     install -m 0644 "${REPO_ROOT}/.devcontainer/claude-opendesign-go-relay.py" "$test_home/.local/bin/claude-opendesign-go-relay.py"
     local dump_dir="${TEST_ROOT}/cc-launcher-env"
@@ -492,13 +496,17 @@ test_cc_launcher_env_unsets() {
 
     local fn log leaked code args_dump="${dump_dir}/args" offset
     local -a args_seen
-    for fn in ccdd ccddg ccdol ccdgo ccdgok ccda ccdodg claude-opendesign-go claude-opendesign-go-exec; do
+    for fn in ccdd ccddg ccdol ccdgo ccdgok ccda ccdfw ccdodg claude-opendesign-go claude-opendesign-go-exec; do
         log="${dump_dir}/${fn}.log"
         : > "$log"
         code="source \"\$ZSHRC_TEMPLATE\" >/dev/null 2>&1; ${fn} \"\$HERDR_TEST_ARG\" \"\$HERDR_TEST_EXTRA\""
         run_zshrc_code "$test_home" "$code" \
             HERDR_TEST_CLAUDE_DUMP="$log" HERDR_TEST_ARGS_DUMP="$args_dump" \
             HERDR_TEST_ARG=$'日本語\n次の行' HERDR_TEST_EXTRA='argument with spaces' \
+            META_API_KEY=OTHER_PROVIDER_KEY GOOGLE_CLOUD_API_KEY=OTHER_PROVIDER_KEY \
+            OPENAI_API_KEY=OTHER_PROVIDER_KEY XAI_API_KEY=OTHER_PROVIDER_KEY \
+            GEMINI_API_KEY=OTHER_PROVIDER_KEY VERTEX_AI_API_KEY=OTHER_PROVIDER_KEY \
+            CURSOR_API_KEY=OTHER_PROVIDER_KEY \
             "${env_args[@]}"
         mapfile -d '' -t args_seen < "$args_dump"
         offset=$(( ${#args_seen[@]} - 2 ))
@@ -530,6 +538,11 @@ test_cc_launcher_env_unsets() {
         if [ "$fn" = ccda ]; then
             grep -qxF "ANTHROPIC_AUTH_TOKEN=POLLUTED_MAAS_ANTHROPIC_TOKEN" "$log" \
                 || fail "ccda must pass MAAS_ANTHROPIC_TOKEN to the child as ANTHROPIC_AUTH_TOKEN"
+        fi
+        if [ "$fn" = ccdfw ]; then
+            grep -qxF 'ANTHROPIC_AUTH_TOKEN=POLLUTED_FIREWORKS_API_KEY' "$log" \
+                || fail 'ccdfw must pass FIREWORKS_API_KEY to the child as ANTHROPIC_AUTH_TOKEN'
+            ! grep -qF 'OTHER_PROVIDER_KEY' "$log" || fail 'ccdfw passed another provider key to the child'
         fi
     done
 }
@@ -717,6 +730,7 @@ test_cc_launcher_env_unsets
 test_ollama_launcher_requires_key
 test_exec_requires_key claude-alibaba-exec MAAS_ANTHROPIC_TOKEN
 test_exec_requires_key claude-opendesign-go-exec OPENDESIGN_GO_API_KEY
+test_exec_requires_key claude-fireworks-exec FIREWORKS_API_KEY
 test_deepinfra_launcher_requires_key
 test_opencode_go_launcher_requires_key
 test_alibaba_launcher_requires_key

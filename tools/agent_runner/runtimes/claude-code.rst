@@ -164,9 +164,9 @@ runner が送った signal と supervisor の子孫を記録する。起動の�
   16.1 秒（deepseek-v4.1-flash）。relay（``claude-opendesign-go-relay.py``）が
   起動ごとに TCP の port を 1 つ listen し、claude の親になる。relay も claude も
   自分で終わった。runner の外の claude 6 つは終了時も生きていた
-- ``claude-ollama-exec``・``claude-alibaba-exec`` は、最後に
-  ``exec env ... claude ...`` で claude に置き換わるだけなので、``claude`` の
-  直接起動と同じプロセスの形になる
+- ``claude-ollama-exec``・``claude-alibaba-exec``・``claude-fireworks-exec`` は、
+  最後に ``exec`` で claude に置き換わるだけなので、``claude`` の直接起動と同じ
+  プロセスの形になる
 
 runner の送信はどの試行も 0 件。listen している socket を持つ子孫（CLI の本体の
 PID 名の socket、relay の起動ごとの TCP の port）は、起動した CLI の本体かその

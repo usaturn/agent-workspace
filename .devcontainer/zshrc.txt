@@ -210,6 +210,15 @@ function claude-ollama ccdol () {
     claude-ollama-exec --model opus "${opts[@]}" "$@"
 }
 
+# Fireworks AI の DeepSeek-V4.1-Flash-1214 で Claude Code を起動する（#1613）。
+# キーの確認・環境変数の除外・接続先・モデルは claude-fireworks-exec にある。
+# agent-runner の claude-code_fireworks_* と共有する。
+function claude-fireworks ccdfw () {
+  local -a opts
+  [[ $funcstack[1] == ccdfw ]] && opts=(--dangerously-skip-permissions)
+  claude-fireworks-exec "${opts[@]}" "$@"
+}
+
 function claude-opendesign-go ccdodg () {
   local -a opts
   [[ $funcstack[1] == ccdodg ]] && opts=(--dangerously-skip-permissions)
