@@ -1634,7 +1634,7 @@ uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py --
 
 ### ランチャー起動セッションから使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccdgok`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccdgok`・`ccda`・`ccdol`・`ccdodg`・`ccdfw`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから runner を
 起動するときは、上の例のように `tools/agent_runner/with_keys.py` を経由させる。wrapper は
 雛形設定の全 agent の `env` から補う名前を決め、未設定・空のものだけを `~/.zshrc` の `export`
@@ -1680,7 +1680,8 @@ effort を後から指定する場合は、名の effort の段も合わせて�
 同一モデルの比較は `exclude_same_model_as` を明示した役割間の `agents`・`fallback` の全候補に適用する（`duplicate_model`）。
 provider ごとの表記を自動では正規化しない。雛形では DeepSeek V4.1 Flash の
 commandcode・opencode-go・deepinfra の agent、OpenDesign Go の Pi・Claude Code の agent、
-Ollama Cloud 経由の `claude-code_ollama_opus_high`・`claude-code_ollama_sonnet_high` にも同じ `model_key` を設定している。
+Ollama Cloud 経由の `claude-code_ollama_opus_high`・`claude-code_ollama_sonnet_high`、
+Fireworks AI 経由の `claude-code_fireworks_deepseek4-flash_high` にも同じ `model_key` を設定している。
 effort だけが違う `_high` と `_max`（commandcode・opencode-go・opendesign-go の Pi）も同じ `model_key` を持つ。
 SWE-2.1 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同じ `model_key`（`swe-2-1`）を設定している。
 `devin_swe2-flash_max` は SWE-2.1 と別のモデル族なので、`model_key` を `swe-2-flash` に分けている。
@@ -1728,11 +1729,12 @@ SWE-2.1 の `devin_swe2_max`・`devin_swe2_high`・`devin_swe2_medium` にも同
 ### DeepSeek V4.1 Flash の推論強度（#1069）
 
 DeepSeek V4.1 Flash を既定で使う経路は、すべて既定の推論強度を `high` にする。
-対象は runner の 6 定義（`pi_commandcode_deepseek4-flash_high`・
+対象は runner の 7 定義（`pi_commandcode_deepseek4-flash_high`・
 `pi_opencode-go_deepseek4-flash_high`・`claude-code_ollama_opus_high`・
 `claude-code_ollama_sonnet_high`・`pi_opendesign-go_deepseek4-flash_high`・
-`claude-code_opendesign-go_deepseek4-flash_high`）と `pi_deepinfra_deepseek4-flash_high`、
-親 Pi の `piccd`・`pigod`・`piodg`、子 Pi の DeepSeek の tier、Claude Code の 3 関数と 2 ラッパーである。
+`claude-code_opendesign-go_deepseek4-flash_high`・`claude-code_fireworks_deepseek4-flash_high`）と
+`pi_deepinfra_deepseek4-flash_high`、
+親 Pi の `piccd`・`pigod`・`piodg`、子 Pi の DeepSeek の tier、Claude Code の 3 関数と 3 ラッパーである。
 
 `ccdd`・`ccddg`・`ccdgo` は、他のモデルを `max` に保つため `--effort max` で起動し、
 `--settings` の `modelSettings.<DeepSeek の ID>.maxEffortLevel = "high"` で DeepSeek だけを
@@ -1741,8 +1743,8 @@ DeepSeek V4.1 Flash を既定で使う経路は、すべて既定の推論強度
 上限より下の値はそのまま、上の値は `high` に丸められる。DeepSeek を `high` より上にするには、
 利用者が後ろに `--settings '{"modelSettings":{"<DeepSeek の ID>":{"maxEffortLevel":"max"}}}'`
 を書いて上限を外す（例: `ccdd --settings '{"modelSettings":{"deepseek-ai/DeepSeek-V4.1-Flash":{"maxEffortLevel":"max"}}}'`）。
-`ccdol`・`ccdodg` と runner の Claude Code の 2 ラッパー（`claude-ollama-exec`・
-`claude-opendesign-go-exec`）は `--effort high` が既定で、後ろに書いた `--effort` が効く。
+`ccdol`・`ccdodg`・`ccdfw` と runner の Claude Code の 3 ラッパー（`claude-ollama-exec`・
+`claude-opendesign-go-exec`・`claude-fireworks-exec`）は `--effort high` が既定で、後ろに書いた `--effort` が効く。
 
 Pi の親でセッション中に `/model` で切り替えたときの thinking は、Pi のユーザ設定と
 セッションの値で決まる（ランチャーの `--thinking` は起動時の既定モデルにだけ効く）。
@@ -2037,7 +2039,7 @@ Dev Container を使わないローカル環境のみ、以下を手動で順に
 15. `install -m 0755 .devcontainer/pixg ~/.local/bin/pixg`
 16. `install -m 0755 .devcontainer/pigemf ~/.local/bin/pigemf`
 17. `install -m 0755 .devcontainer/pigemp ~/.local/bin/pigemp`
-18. `install -m 0755 .devcontainer/claude-ollama-exec .devcontainer/claude-opencode-go-kimi-exec ~/.local/bin/`
+18. `install -m 0755 .devcontainer/claude-ollama-exec .devcontainer/claude-opencode-go-kimi-exec .devcontainer/claude-fireworks-exec ~/.local/bin/`
 19. `install -m 0755 .devcontainer/claude-alibaba-exec ~/.local/bin/claude-alibaba-exec`
 20. `install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/claude-launcher-env.sh`
 21. `zsh scripts/setup_pi_superagents.zsh`
@@ -2823,6 +2825,7 @@ models.json だけが bind mount の内側で、他が外側にあるためで�
 - `.devcontainer/claude-opencode-go-kimi-exec` → `~/.local/bin/claude-opencode-go-kimi-exec`。同様に毎回上書き
 - `.devcontainer/claude-ollama-exec` → `~/.local/bin/claude-ollama-exec`。同様に毎回上書き
 - `.devcontainer/claude-alibaba-exec` → `~/.local/bin/claude-alibaba-exec`。同様に毎回上書き
+- `.devcontainer/claude-fireworks-exec` → `~/.local/bin/claude-fireworks-exec`。同様に毎回上書き
 - `.devcontainer/claude-opendesign-go-exec`・`claude-opendesign-go-relay.py`・`claude-launcher-env.sh` → `~/.local/bin/`。同様に毎回配置
 - `.devcontainer/pi-superagents/<launcher>.json` → `~/.pi/agent/extensions/subagent.d/<launcher>/config.json`、
   `.devcontainer/pi-superagents-exec.zsh` → `~/.local/bin/pi-superagents-exec.zsh`、
@@ -3874,7 +3877,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 ### API トークン
 
-`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`OPENDESIGN_GO_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
+`OPENCODE_API_KEY`、`OPENCODE_GO_CLAUDE_API_KEY`、`DEEPINFRA_TOKEN`、`OLLAMA_API_KEY`、`MAAS_ANTHROPIC_TOKEN`、`OPENDESIGN_GO_API_KEY`、`FIREWORKS_API_KEY`、`COMMANDCODE_API_KEY`、`TYPESAFE_API_KEY` は
 永続化せず、必要なときに手動で export する。ただし、ランチャー起動セッションから runner を
 使う場合に限り、`~/.zshrc` の `export NAME=VALUE` を wrapper が読む
 （後述の「ランチャー起動セッションから runner を使う（#927）」）。
@@ -3929,6 +3932,13 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
   setup には不要で、起動するシェルで export する。
   未設定・空・Unicode 空白だけなど見える ASCII 文字を含まない値では CLI 起動前に
   止まる。詳細は「OpenDesign Go の DeepSeek V4.1 Flash」を参照
+- `FIREWORKS_API_KEY` は `claude-fireworks-exec`（`claude-fireworks` / `ccdfw` と、agent-runner の
+  `claude-code_fireworks_deepseek4-flash_high` が呼ぶ）だけが読む。子の `claude` には
+  `ANTHROPIC_AUTH_TOKEN` としてだけ渡り、`cc_launcher_unsets` を使うほかのランチャーの子には渡らない。
+  ランチャー起動セッションから runner を使うときは、`with_keys.py` が `~/.zshrc` の `export` から補う。
+  未設定・空、または見える ASCII 文字を含まない（全角空白などの Unicode の空白だけを含む）なら、
+  値を表示せずにエラーを出して終了する。詳しくは
+  「Fireworks AI の DeepSeek V4.1 Flash 1214 で Claude Code を起動する（#1613）」を参照
 - `COMMANDCODE_API_KEY` は `DEEPINFRA_TOKEN` と同じ方式である。`models.json`
   の `apiKey` が `$COMMANDCODE_API_KEY` を参照するため、`piccg` と `piccd` を
   使うシェルで export しておく必要がある。未設定のまま実行すると
@@ -3943,7 +3953,7 @@ commandcode の 2 つのランチャを `setup_pi_commandcode_goat.zsh` が同�
 
 #### ランチャー起動セッションから runner を使う（#927）
 
-ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccdgok`・`ccda`・`ccdol`・`ccdodg`）で起動したセッションは、
+ランチャー（`ccdd`・`ccddg`・`ccdgo`・`ccdgok`・`ccda`・`ccdol`・`ccdodg`・`ccdfw`）で起動したセッションは、
 `cc_launcher_unsets` により親シェルの認証情報が外れている。このセッションから
 agent-runner を使うときは、runner を起動するコマンドを `tools/agent_runner/with_keys.py`
 経由にする。
@@ -3986,6 +3996,7 @@ wrapper は、自分と同じ checkout の `.devcontainer/agent-runner.toml`（�
 | env | commandcode | `COMMANDCODE_API_KEY` |
 | env | alibaba | `MAAS_ANTHROPIC_TOKEN` |
 | env | opendesign-go | `OPENDESIGN_GO_API_KEY` |
+| env | fireworks | `FIREWORKS_API_KEY` |
 | env | google-vertex | `GOOGLE_APPLICATION_CREDENTIALS`（ADC のパス）・`GOOGLE_CLOUD_PROJECT`・`GCLOUD_PROJECT`・`GOOGLE_CLOUD_LOCATION` |
 | env または `~/.pi/agent/auth.json` | opencode-go | `OPENCODE_API_KEY`・`OPENCODE_GO_API_KEY`、または `auth.json` に保存した api_key |
 | `~/.pi/agent/auth.json` | openai-codex・xai | Pi の `/login` で保存した OAuth |
@@ -4292,6 +4303,7 @@ env -u CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN CLAUDE_CODE_NO_FLICKER=1 claude
 | `ccdgo` / `ccda` | 同上 | 同上 |
 | `ccdol` | `env "${cc_launcher_unsets[@]}" … claude-ollama-exec` → `exec env -u OLLAMA_API_KEY … claude` | どちらの段でも外れないため渡る |
 | `ccdodg` / `claude-opendesign-go` | `claude-opendesign-go-exec` → `exec env "${cc_launcher_unsets[@]}" …` → 中継 → `claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
+| `ccdfw` / `claude-fireworks` | `claude-fireworks-exec`（`cc_launcher_unsets` の変数を `unset`）→ `exec claude` | 除外リストに含まれないため渡る（上記8ランチャーの実測には含まない） |
 | `claude-ollama-exec` 直接実行 | `exec env -u OLLAMA_API_KEY … claude` | 同上 |
 | `claude-alibaba-exec`（対象外） | 呼び出し元は agent-runner の `claude-code_alibaba_opus_max` のみ（headless） | 対話起動の対象外。直接実行時は `MAAS_ANTHROPIC_TOKEN` 以外の変数をそのまま渡す |
 
@@ -4458,6 +4470,85 @@ Claude Code が知らないモデル名を使ったことの通知で、応答�
 継続、サブエージェントの起動を確かめた。どのリクエストも `model` は
 `deepseek-v4.1-flash:1017`、認証は Bearer だけ（`x-api-key` なし）だった。
 1M に近い長さの会話は確かめていない。
+
+## Fireworks AI の DeepSeek V4.1 Flash 1214 で Claude Code を起動する（#1613）
+
+`claude-fireworks` / `ccdfw`（`zshrc.txt` の関数）は、`claude-fireworks-exec`
+（`.devcontainer/claude-fireworks-exec`。`install_beforehand.bash` が `~/.local/bin` に置く）を呼び、
+Claude Code の接続先を Fireworks AI の Anthropic 互換 API に切り替えて起動する。`ccdfw` は
+`--dangerously-skip-permissions` を付けて起動し、`claude-fireworks` は付けない。
+後ろに書いた引数（`-p` やプロンプト）はそのまま `claude` に渡す。
+
+| 項目 | 値 |
+| --- | --- |
+| 接続先（`ANTHROPIC_BASE_URL`） | `https://api.fireworks.ai/inference` |
+| 認証 | `ANTHROPIC_AUTH_TOKEN` に `FIREWORKS_API_KEY` を入れる（Bearer 認証） |
+| model ID | `accounts/fireworks/models/deepseek-v4p1-flash-1214[1m]`（fable・opus・sonnet・haiku の 4 つの tier すべて） |
+| effort（`--effort`） | `high`（既定。後ろの `--effort` で変えられる） |
+| 出力上限（`CLAUDE_CODE_MAX_OUTPUT_TOKENS`） | 65,536 |
+| claude.ai の MCP コネクタ（`ENABLE_CLAUDEAI_MCP_SERVERS`） | `false` |
+
+- `[1m]` は、Claude Code がコンテキストを 1M として扱うための印で、API に送るモデル名からは外れる
+- サブエージェントと小さいモデル（haiku）の要求も、同じモデルで送られる
+- `FIREWORKS_API_KEY` が未設定・空・空白だけなら、値を表示せずにエラーを出して終了コード 1 で止まり、
+  `claude` は起動しない。空の Bearer では、保存済みの claude.ai の OAuth トークンが接続先へ送られうるためである
+- 親シェルの認証情報やモデルの指定は `claude-fireworks-exec` が `cc_launcher_unsets` で外すので、
+  関数を通さずに直接実行しても子に渡らない
+
+### 起動
+
+```bash
+export FIREWORKS_API_KEY="..."
+ccdfw
+```
+
+Rebuild Container で反映する。Rebuild せずに使うときは、最新の checkout のルートで次を実行し、
+`zshrc.txt` の `claude-fireworks` の関数を `~/.zshrc` に写してシェルを開き直す。
+2 つのファイルは一緒に置く（古い `claude-launcher-env.sh` のままだと、`FIREWORKS_API_KEY` が元の名前でも子に渡る）。
+ステータスラインに `Fireworks AI` と出すには、`python3 scripts/setup_claude_statusline.py` も実行し直す
+（しなくてもホスト名が出る）。
+
+```bash
+install -m 0755 .devcontainer/claude-fireworks-exec ~/.local/bin/
+install -m 0644 .devcontainer/claude-launcher-env.sh ~/.local/bin/
+```
+
+### agent-runner から使う
+
+agent 名は `claude-code_fireworks_deepseek4-flash_high`。既定の割り当てには入れていないので、
+使うときに `--assign` で指定する。
+
+```bash
+uv run --project tools/devenv --locked python tools/agent_runner/with_keys.py -- \
+  python -m tools.agent_runner run --workflow review \
+  --assign inspect=claude-code_fireworks_deepseek4-flash_high ...
+```
+
+- `model` には tier の別名ではなくモデル ID を書いている。`opus` などにすると、
+  `exclude_same_model_as` を指定した役割間で、`claude-code_opus_xhigh` などの別モデルの agent と重複扱いになる。
+  モデルを変えるときは、`agent-runner.toml` の `model` と `claude-fireworks-exec` の `ANTHROPIC_MODEL` を両方直す
+- `model_key` は `deepseek-v4.1-flash` で、ほかの provider の DeepSeek V4.1 Flash と同じモデルとして比べる
+- 結果の identity の model は `deepseek-v4p1-flash-1214` になる（接頭辞は付かない）
+
+### 使えない機能と制約
+
+- WebSearch は使えない。API が HTTP 400 を返し、ツールのエラーになる（会話は続く）
+- `/v1/messages/count_tokens` に対応していない（HTTP 404）。トークン数の表示は推定値になりうる
+- 出力上限 65,536 は運用上の値で、サービスの最大値は確かめられていない。1M に近い長さの会話も確かめていない
+- Anthropic の完全なモデル ID を `--model` に指定すると、その名前のまま送られる。tier の別名（`opus` など）は対象のモデルになる
+- `~/.claude/settings.json` などの `env` に接続先やモデルを書いていると、そちらが優先される
+- 標準エラーに `[claude-code:unrecognized_model]` の行が出るが、動作に影響しない
+
+### 動作の確認
+
+起動したら `/status` で `Anthropic base URL: https://api.fireworks.ai/inference` と model ID を確かめる。
+
+2026-12-30 に Claude Code 2.1.358 で確かめた結果:
+
+- `ccdfw -p`（改行を含む日本語のプロンプト）と agent-runner の agent のどちらも、Read ツールの結果を受けて応答した。
+  runner は `FIREWORKS_API_KEY` を外したシェルから `with_keys.py` 経由で起動した
+- Explore サブエージェントの起動と `--model haiku` の要求は、すべて対象のモデル名で送られ、HTTP 200 だった
+- JSON 出力の `contextWindow` は 1,000,000 だった
 
 ## OpenCode Go の Kimi K3.2 Flash を Claude Code と自動実行で使う（#1599）
 
