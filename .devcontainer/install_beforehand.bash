@@ -747,7 +747,7 @@ if [ ! -f "${HOME}/.pi/agent/models.json" ]; then
     fi
 fi
 
-step "Placing the launchers (pigo / pigod / pigok / pidid / piaq / piga / pigt / pigs / pigl / pixg / pigemf / pigemp / claude-opencode-go-kimi-exec / claude-ollama-exec / claude-alibaba-exec)"
+step "Placing the launchers (pigo / pigod / pigok / pidid / piaq / piga / pigt / pigs / pigl / pixg / pigemf / pigemp / claude-opencode-go-kimi-exec / claude-ollama-exec / claude-alibaba-exec / claude-fireworks-exec)"
 # Pi ランチャーと Claude Code のランチャーは
 # ~/.local/bin に置く。ここは bind mount の
 # 対象外でリビルドのたびに失われるため、models.json と違い毎回上書きで配置する。
@@ -805,6 +805,9 @@ if ! install -m 0755 .devcontainer/claude-ollama-exec "${HOME}/.local/bin/claude
 fi
 if ! install -m 0755 .devcontainer/claude-alibaba-exec "${HOME}/.local/bin/claude-alibaba-exec"; then
     fail "Failed to place claude-alibaba-exec."
+fi
+if ! install -m 0755 .devcontainer/claude-fireworks-exec "${HOME}/.local/bin/claude-fireworks-exec"; then
+    fail "Failed to place claude-fireworks-exec."
 fi
 if ! install -m 0644 .devcontainer/claude-launcher-env.sh "${HOME}/.local/bin/claude-launcher-env.sh"; then
     fail "Failed to place claude-launcher-env.sh."

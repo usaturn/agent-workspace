@@ -24,6 +24,7 @@
   - ollama.com 系: Ollama Cloud
   - deepinfra.com 系: deepinfra
   - maas.aliyuncs.com 系: Alibaba Token Plan
+  - fireworks.ai 系: Fireworks AI
   - 知らないホスト: ホスト名をそのまま表示する
 - rate_limits は初回の API 応答後にだけ含まれ、サブスクリプション以外では含まれない。
   含まれないときは使用率もリセット日時も取れず、枠は `5h -`・`週間 -` になる。
@@ -77,6 +78,7 @@ STATUSLINE_SCRIPT = r"""#!/usr/bin/env bash
 #   https://opencode.ai/zen/go                           → OpenCode Go（ccdgo）
 #   https://ollama.com                                   → Ollama Cloud（ccdol / agent-runner の claude-code_ollama_*）
 #   https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic → Alibaba Token Plan（ccda / claude-alibaba）
+#   https://api.fireworks.ai/inference                   → Fireworks AI（ccdfw / claude-fireworks）
 #   CLAUDE_STATUSLINE_PROVIDER=OpenDesign Go           → OpenDesign Go（ccdodg / claude-opendesign-go）
 #     （中継経由のため ANTHROPIC_BASE_URL は http://127.0.0.1:<port> を指す）
 # CLAUDE_STATUSLINE_PROVIDER に空白以外の値があれば、ホスト名の判定よりその値を優先する。
@@ -165,7 +167,7 @@ weekly_reset() {
 # 127.0.0.1 を指す起動で、ランチャーが設定する）。無ければ ANTHROPIC_BASE_URL で
 # 判定し、未設定なら Anthropic 公式。
 # 知らない接続先はホスト名をそのまま出す。判定できないのに公式と表示して
-# 黙って誤らせないため、既知の 4 社に当てはまらない値はホスト名で見せる。
+# 黙って誤らせないため、既知の接続先に当てはまらない値はホスト名で見せる。
 provider_label() {
   local name="${CLAUDE_STATUSLINE_PROVIDER-}" url="${ANTHROPIC_BASE_URL-}" host=""
 
@@ -198,6 +200,7 @@ provider_label() {
     ollama.com | *.ollama.com) printf '%s' "Ollama Cloud" ;;
     deepinfra.com | *.deepinfra.com) printf '%s' "deepinfra" ;;
     maas.aliyuncs.com | *.maas.aliyuncs.com) printf '%s' "Alibaba Token Plan" ;;
+    fireworks.ai | *.fireworks.ai) printf '%s' "Fireworks AI" ;;
     *) printf '%s' "$host" ;;
   esac
 }
