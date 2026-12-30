@@ -503,6 +503,7 @@ test_cc_launcher_env_unsets() {
         run_zshrc_code "$test_home" "$code" \
             HERDR_TEST_CLAUDE_DUMP="$log" HERDR_TEST_ARGS_DUMP="$args_dump" \
             HERDR_TEST_ARG=$'日本語\n次の行' HERDR_TEST_EXTRA='argument with spaces' \
+            META_API_KEY=OTHER_PROVIDER_KEY GOOGLE_CLOUD_API_KEY=OTHER_PROVIDER_KEY \
             "${env_args[@]}"
         mapfile -d '' -t args_seen < "$args_dump"
         offset=$(( ${#args_seen[@]} - 2 ))
@@ -538,6 +539,7 @@ test_cc_launcher_env_unsets() {
         if [ "$fn" = ccdfw ]; then
             grep -qxF 'ANTHROPIC_AUTH_TOKEN=POLLUTED_FIREWORKS_API_KEY' "$log" \
                 || fail 'ccdfw must pass FIREWORKS_API_KEY to the child as ANTHROPIC_AUTH_TOKEN'
+            ! grep -qF 'OTHER_PROVIDER_KEY' "$log" || fail 'ccdfw passed another provider key to the child'
         fi
     done
 }

@@ -4492,8 +4492,9 @@ Claude Code の接続先を Fireworks AI の Anthropic 互換 API に切り替�
 - サブエージェントと小さいモデル（haiku）の要求も、同じモデルで送られる
 - `FIREWORKS_API_KEY` が未設定・空・空白だけなら、値を表示せずにエラーを出して終了コード 1 で止まり、
   `claude` は起動しない。空の Bearer では、保存済みの claude.ai の OAuth トークンが接続先へ送られうるためである
-- 親シェルの認証情報やモデルの指定は `claude-fireworks-exec` が `cc_launcher_unsets` で外すので、
-  関数を通さずに直接実行しても子に渡らない
+- 親シェルにあるほかのモデル provider のキーやモデルの指定は、`claude-fireworks-exec` が外す
+  （`cc_launcher_unsets` の変数と `META_API_KEY`・`GOOGLE_CLOUD_API_KEY`）。関数を通さずに直接実行しても子に渡らない。
+  `CONTEXT7_API_KEY` など、モデルの provider ではないツールやサービスのキーは外さない
 
 ### 起動
 
@@ -4505,6 +4506,9 @@ ccdfw
 Rebuild Container で反映する。Rebuild せずに使うときは、最新の checkout のルートで次を実行し、
 `zshrc.txt` の `claude-fireworks` の関数を `~/.zshrc` に写してシェルを開き直す。
 2 つのファイルは一緒に置く（古い `claude-launcher-env.sh` のままだと、`FIREWORKS_API_KEY` が元の名前でも子に渡る）。
+`~/.zshrc` に `typeset -a cc_launcher_unsets=(` で始まる古い定義が残っていれば、シェルを開き直す前に、
+閉じの `)` までを `zshrc.txt` の `claude-launcher-env.sh` を `source` する処理（失敗時の `return 1` を含む）に
+置き換える。残したままだと、`ccdd` などほかのランチャーの子に `FIREWORKS_API_KEY` が渡る。
 ステータスラインに `Fireworks AI` と出すには、`python3 scripts/setup_claude_statusline.py` も実行し直す
 （しなくてもホスト名が出る）。
 
