@@ -352,3 +352,9 @@ repo = "usaturn/tokyo-nova-knowledge-base"
 verify = "./scripts/verify.sh"
 ci_required = false
 auto_prepare = false
+
+[projects.usaturn-avatar-tools]
+repo = "usaturn/usaturn-avatar-tools"
+verify = "uv run tools/build_vpm.py --check"
+ci_required = false
+auto_prepare = false
