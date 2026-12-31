@@ -358,3 +358,9 @@ repo = "usaturn/usaturn-avatar-tools"
 verify = "uv run tools/build_vpm.py --check"
 ci_required = false
 auto_prepare = false
+
+[projects.vpm]
+repo = "usaturn/vpm"
+verify = "./scripts/verify.sh"
+ci_required = false
+auto_prepare = false
