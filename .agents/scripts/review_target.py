@@ -6,6 +6,7 @@
 - ``resolve <PR>``: PR を GitHub に照会し、保存先と Git 操作の対象を JSON で出す（pr-review が使う）
 - ``review-dir <PR|パス> [--for-planning]``: 保存済みのレビューディレクトリを探す（review-fix-planning・review-verify）
 - ``clone --target <JSON> --dest <パス> [--checkout-branch]``: 対象の PR のリポジトリを一時 clone する
+  （``projects.toml`` に登録した手元の clone があれば、その Git データを借りる）
 
 PR の指定は、番号（``3``・``#3``。親の origin のリポジトリの PR）か PR の URL（そのリポジトリの PR）。
 保存先は親の main worktree（``agent_tmp.py root`` と同じ）の
@@ -29,6 +30,7 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import ModuleType
@@ -294,6 +296,42 @@ def target_checkout(parent_root: Path, repository: str) -> Path | None:
                 f"submodule {checkout} の origin が {repository} と一致しません。submodule の remote を直してください",
             )
         return checkout.resolve()
+    return None
+
+
+def _can_lend_objects(clone: Path) -> bool:
+    """``clone`` の Git データがそろっていて壊れていないこと。取得も書き込みもしない。
+
+    ``git clone --reference-if-able`` は借りる元の中身を調べず、欠けた元からも成功として clone する。
+    ``fsck`` は壊れた pack・object・ref と履歴の欠けを、``rev-list`` は ``fsck`` が正常とみなす部分 clone を見つける。
+    """
+    checks = (
+        ("fsck", "--no-dangling", "--no-reflogs", "--no-progress"),
+        ("rev-list", "--objects", "--quiet", "--all"),
+    )
+    return all(_git(clone, "--no-lazy-fetch", *check).returncode == 0 for check in checks)
+
+
+def registered_clone(parent_root: Path, repository: str) -> Path | None:
+    """一時 clone が Git データを借りる、``projects.toml`` に登録した ``repository`` の clone。
+
+    登録・clone が無い、origin が登録と違う、Git データが壊れている・欠けているときは None（全体を clone する）。
+    """
+    try:
+        projects = tomllib.loads((parent_root / "projects.toml").read_text(encoding="utf-8")).get("projects", {})
+        candidates = [
+            (entry.get("repo"), parent_root / (entry.get("path") or f"projects/{name}"))
+            for name, entry in projects.items()
+            if same_repository(entry.get("repo"), repository) or same_repository(entry.get("upstream"), repository)
+        ]
+    except OSError, ValueError, AttributeError, TypeError:
+        return None
+    for registered, clone in candidates:
+        try:
+            if same_repository(origin_repository(clone), registered) and _can_lend_objects(clone):
+                return clone
+        except UnicodeDecodeError:  # 壊れた設定・ref 名で、Git の出力が UTF-8 にならない
+            continue
     return None
 
 
@@ -628,6 +666,7 @@ class CloneTarget(NamedTuple):
     head_sha: str
     head_repository: str | None
     clone_url: str
+    parent_root: Path | None = None
 
     @classmethod
     def from_json(cls, value: object) -> CloneTarget:
@@ -641,6 +680,7 @@ class CloneTarget(NamedTuple):
         head_sha = data.get("head_sha")
         head_repository = data.get("head_repository")
         clone_url = data.get("clone_url")
+        parent_root = data.get("parent_root")
         if (
             not isinstance(repository, str)
             or type(number) is not int
@@ -656,7 +696,15 @@ class CloneTarget(NamedTuple):
         validate_repository(repository)
         if not same_repository(github_repository(clone_url), repository):
             raise TargetError(EXIT_USAGE, f"clone_url {clone_url} は {repository} の GitHub の URL ではありません")
-        return cls(repository, number, head_ref, head_sha, head_repository, clone_url)
+        return cls(
+            repository,
+            number,
+            head_ref,
+            head_sha,
+            head_repository,
+            clone_url,
+            Path(parent_root) if isinstance(parent_root, str) and parent_root else None,
+        )
 
 
 def fetch_pull_head(checkout: Path, number: int, head_sha: str) -> str:
@@ -702,6 +750,8 @@ def clone_repository(target: CloneTarget, dest: Path, *, checkout_branch: bool) 
     既定（検証用）は ``--no-checkout`` で clone して PR の head を ``refs/pr-review/<N>`` に固定する。
     ``checkout_branch``（修正用）は head ブランチを checkout し、先端が PR の head であることを確かめる。
     fork の PR は止まる。
+    登録済みの clone があれば Git データを借り（``registered_clone``）、足りない分だけを GitHub から取る。
+    借りた一時 clone は、登録済みの clone を消す・移す、または ``git gc --prune=now`` で掃除すると読めなくなる。
     失敗したら作りかけの ``dest`` を残し、パスを報告する（片付けは呼び出し側が行う）。
     """
     if dest.exists() or dest.is_symlink():
@@ -716,6 +766,10 @@ def clone_repository(target: CloneTarget, dest: Path, *, checkout_branch: bool) 
             "head ブランチを修正できません",
         )
     options = [f"--branch={target.head_ref}"] if checkout_branch else ["--no-checkout"]
+    if target.parent_root is not None:
+        reference = registered_clone(target.parent_root, target.repository)
+        if reference is not None:
+            options.append(f"--reference-if-able={reference}")
     cloned = _run(["git", "clone", "--quiet", *options, "--", target.clone_url, str(dest)])
     if cloned.returncode:
         raise TargetError(EXIT_CLONE, f"{target.clone_url} を {dest} に clone できません: {cloned.stderr.strip()}")
