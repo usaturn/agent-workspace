@@ -66,7 +66,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 ```
 
 - SHA が一致しなければ止まり、その worktree を根拠に使わない。
-- 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、AGENTS.md の「コミットしないファイルの置き場所」と `.devcontainer/cleanup-workspace.bash` の片付けは、この名前の作業領域だけを対象にしている。
+- 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、AGENTS.md の「コミットしないファイルの置き場所」にも review-fix-planning の作業領域として載っている。`.devcontainer/cleanup-workspace.bash` の片付けは、作業領域をこの名前で見分けるので、別の名前にすると回収されない。
 - 再現に使う一時ファイル（スクリプト、ログ、出力）はすべて `$REPRO_ROOT` の下に置く。`$WT` の中にファイルを作らない（`__pycache__` を作らないよう、Python は `-B` か `PYTHONDONTWRITEBYTECODE=1` で動かす）。`${TMPDIR:-/tmp}` の直下に固定名で作らない。
 - gh・資格情報・環境変数の例を試す危険な最小再現は、[共有 fake preflight 手順](../../review-fake-preflight.md)に従い helper で kit を準備し、危険な子プロセスを起動する自分のプロセスで起動前確認してから実行する。不成立・未準備なら実行せず、同文書の「停止と未確認」に従って記録する（cycle は `unverified` + `missing_checks`、fix_check は `unchecked` + `coverage.remaining`）。実 CLI へ fallback しない。
 - 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。シェルの状態は呼び出しをまたいで残らないので、作成のときに表示した `REPRO_ROOT`・`WT` と、`TARGET_REPO_ROOT` の絶対パスを控え、以下のコマンドにはその絶対パスを単一引用符で囲んで書く（`<WT>`・`<REPRO_ROOT>`・`<TARGET_REPO_ROOT>`）。パスに単一引用符か改行が含まれるときは消さずに報告する。後片付けは次の順に、どれも単独のコマンドで行う。`&&` でつながない。`trap` や `sh -c` に入れない。
