@@ -6,6 +6,8 @@
   `test_cleanup_refuses_before_save` が、削除の直前の検査で確かめる）。
 - review-fix-planning.* は、使用中・作成から日が浅い・dirty または判定不能な worktree を含むものを残し、
   それ以外を worktree の登録の解除とともに消す。
+- その中の一時 clone は、そこにしか無い commit があれば worktree ごと残し、無ければディレクトリごと消す。
+- 動作中の Claude Code が使う中間出力は、待機が何日続いても残し、終了したセッションの分だけを消す。
 """
 
 from __future__ import annotations
@@ -17,7 +19,9 @@ import os
 import shutil
 import subprocess
 import time
+import uuid
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,9 +44,23 @@ HELPER_SPEC.loader.exec_module(pr_review_workspace)
 review_run = pr_review_workspace._load_script("cleanup_review_run", HELPER_SCRIPT.with_name("review_run.py"))
 
 
+@pytest.fixture(autouse=True)
+def _without_git_auto_maintenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """git の自動メンテナンスを止める。
+
+    commit と fetch が裏で始めるメンテナンスは、コマンドが終わった後も .git の中を書き換える。
+    _make_old の途中でファイルが消えたり、古くした後に新しい書き込みが増えたりする。
+    """
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+
+
 def _make_old(path: Path, days: float = 2) -> None:
+    """path と中のすべてのエントリの更新日時を古くする（symlink はリンク自身）。"""
     old = time.time() - days * 24 * 60 * 60
-    os.utime(path, (old, old))
+    for entry in [*path.rglob("*"), path]:
+        os.utime(entry, (old, old), follow_symlinks=False)
 
 
 def _run_cleanup(env_overrides: Mapping[str, str | None], *args: str) -> subprocess.CompletedProcess[str]:
@@ -504,6 +522,144 @@ def test_dry_run_does_not_remove_review_fix_planning_directory(isolated_root: Pa
     assert rfp_dir.exists()
     assert worktree.exists()
     assert str(worktree) in _registered_worktrees(main_repo)
+
+
+def _temporary_clone(tmp_path: Path, debris: Path, name: str, *options: str) -> tuple[Path, Path]:
+    """debris の中に一時 clone と、そこから作った linked worktree を並べる。"""
+    source = tmp_path / f"source-{debris.name}"
+    _init_repo(source)
+    clone = debris / name
+    subprocess.run(["git", "clone", "-q", *options, str(source), str(clone)], check=True)
+    worktree = debris / "worktree"
+    subprocess.run(["git", "-C", str(clone), "worktree", "add", "-q", "--detach", str(worktree), "HEAD"], check=True)
+    return clone, worktree
+
+
+def test_removes_temporary_clones_together_with_their_worktrees(isolated_root: Path, tmp_path: Path) -> None:
+    fix, verify = (isolated_root / f"review-fix-planning.{name}" for name in ("Clone0", "Repo00"))
+    _temporary_clone(tmp_path, fix, "clone")
+    _temporary_clone(tmp_path, verify, "repo", "--no-checkout")
+    _make_old(fix)
+    _make_old(verify)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not fix.exists(), result.stdout
+    assert not verify.exists(), result.stdout
+
+
+def test_keeps_temporary_clone_and_its_worktree_when_a_commit_exists_only_there(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    debris = isolated_root / "review-fix-planning.Local0"
+    clone, worktree = _temporary_clone(tmp_path, debris, "clone")
+    subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "local"],
+        cwd=worktree,
+        check=True,
+    )
+    _make_old(debris)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert (worktree / "README.md").exists()
+    assert set(_registered_worktrees(clone)) == {str(clone), str(worktree)}
+    assert str(debris) in result.stdout
+
+
+def test_keeps_directory_whose_contents_were_written_recently(isolated_root: Path, tmp_path: Path) -> None:
+    debris = isolated_root / "review-fix-planning.Fresh1"
+    note = debris / "logs" / "run.log"
+    note.parent.mkdir(parents=True)
+    _make_old(debris)
+    note.write_text("still running\n", encoding="utf-8")
+    old = time.time() - 2 * 24 * 60 * 60
+    for entry in (note.parent, debris):
+        os.utime(entry, (old, old))
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert note.read_text(encoding="utf-8") == "still running\n"
+
+
+def test_keeps_directories_of_waiting_claude_code_and_removes_finished_ones(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    """起動時のセッションの tasks を開いたまま /clear した待機中のプロセスを、仮の HOME と実行ファイルで作る。"""
+    home = tmp_path / "home"
+    root = isolated_root / f"claude-{os.getuid()}"
+    first, current, finished = (str(uuid.UUID(int=number)) for number in (1, 2, 3))
+    used = [root / "-work" / first, root / "-work" / current, root / "s" / "111"]
+    done = [root / "-work" / finished, root / "s" / "222"]
+    for directory in (*used, *done):
+        (directory / "tasks").mkdir(parents=True)
+    fake = tmp_path / "claude"
+    fake.write_text('#!/bin/bash\nexec 3< "$1"\necho ready\nread -r _\n', encoding="utf-8")
+    fake.chmod(0o755)
+    _make_old(root, days=30)
+
+    environment = {name: value for name, value in os.environ.items() if name != "CLAUDE_CONFIG_DIR"}
+    proc = subprocess.Popen(
+        [str(fake), str(used[0] / "tasks")],
+        cwd="/",
+        env={**environment, "HOME": str(home)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None and proc.stdout.readline() == "ready\n"
+        started = Path(f"/proc/{proc.pid}/stat").read_text(encoding="utf-8").rpartition(") ")[2].split()[19]
+        now = int(time.time() * 1000)
+        day = 24 * 60 * 60 * 1000
+        sessions = home / ".claude" / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / f"{proc.pid}.json").write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "sessionId": current,
+                    "procStart": started,
+                    "startedAt": now - 40 * day,
+                    "sessionSince": now - 35 * day,
+                }
+            ),
+            encoding="utf-8",
+        )
+        transcript = home / ".claude" / "projects" / "-work" / f"{current}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        snapshot = {"scratchpadDirectory": str(used[2] / "scratchpad")}
+        written = datetime.fromtimestamp((now - 34 * day) / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        transcript.write_text(
+            json.dumps(
+                {
+                    "type": "attachment",
+                    "timestamp": written,
+                    "attachment": {"type": "environment", "snapshot": snapshot},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        # 片付けは機械全体のプロセスを見るので、並行するほかのテストの仮の claude や、起動した直後で記録の
+        # 無い実物の Claude Code と重なった回は何も消さない。何度実行してもよいので、消えるまで繰り返す。
+        for _ in range(3):
+            result = _run_cleanup(
+                {**_env_for(isolated_root, tmp_path / "no-yarn-cache"), "HOME": str(home), "CLAUDE_CONFIG_DIR": None}
+            )
+            if not any(directory.exists() for directory in done):
+                break
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    assert result.returncode == 0, result.stderr
+    assert [directory for directory in used if not directory.exists()] == [], result.stdout
+    assert [directory for directory in done if directory.exists()] == [], result.stdout
 
 
 def test_ignores_hyphenated_review_fix_planning_names(isolated_root: Path, tmp_path: Path) -> None:

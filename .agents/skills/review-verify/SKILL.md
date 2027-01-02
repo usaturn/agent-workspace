@@ -66,7 +66,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 ```
 
 - SHA が一致しなければ止まり、その worktree を根拠に使わない。
-- 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、AGENTS.md の「コミットしないファイルの置き場所」と `.devcontainer/cleanup-workspace.bash` の片付けは、この名前の作業領域だけを対象にしている。
+- 作業領域の名前は、review-fix-planning と同じ `review-fix-planning.XXXXXX` にする。このスキルは review-fix-planning の検証の工程を引き継いだもので、AGENTS.md の「コミットしないファイルの置き場所」にも review-fix-planning の作業領域として載っている。`.devcontainer/cleanup-workspace.bash` の片付けは、作業領域をこの名前で見分けるので、別の名前にすると回収されない。
 - 再現に使う一時ファイル（スクリプト、ログ、出力）はすべて `$REPRO_ROOT` の下に置く。`$WT` の中にファイルを作らない（`__pycache__` を作らないよう、Python は `-B` か `PYTHONDONTWRITEBYTECODE=1` で動かす）。`${TMPDIR:-/tmp}` の直下に固定名で作らない。
 - gh・資格情報・環境変数の例を試す危険な最小再現は、[共有 fake preflight 手順](../../review-fake-preflight.md)に従い helper で kit を準備し、危険な子プロセスを起動する自分のプロセスで起動前確認してから実行する。不成立・未準備なら実行せず、同文書の「停止と未確認」に従って記録する（cycle は `unverified` + `missing_checks`、fix_check は `unchecked` + `coverage.remaining`）。実 CLI へ fallback しない。
 - 後片付けは、worktree を使う確認がすべて終わった時点で行う。書き出しまで待たない。シェルの状態は呼び出しをまたいで残らないので、作成のときに表示した `REPRO_ROOT`・`WT` と、`TARGET_REPO_ROOT` の絶対パスを控え、以下のコマンドにはその絶対パスを単一引用符で囲んで書く（`<WT>`・`<REPRO_ROOT>`・`<TARGET_REPO_ROOT>`）。パスに単一引用符か改行が含まれるときは消さずに報告する。後片付けは次の順に、どれも単独のコマンドで行う。`&&` でつながない。`trap` や `sh -c` に入れない。
@@ -101,7 +101,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 
 - 1 のどれかに当たらない（実体が無い、移動した、`prunable`、管理領域に書けない、照合できない）とき、または 2 を Git が拒否したとき（未コミットの変更、lock、登録の食い違い）は、`--force` や `rm` に切り替えない。登録と `$REPRO_ROOT` を残し、`$WT` と `$REPRO_ROOT` の完全パスと理由を報告し、`.devcontainer/cleanup-workspace.bash` に任せる。存在しないパスへの `worktree remove` は `--force` が無くても登録を消し、管理領域が読み取り専用だと Git は本体を消した後に登録の解除で失敗して本体を戻せないので、1 を省かない。
 - 3 が拒否された、承認を求められた、または 3 の一時 clone の確認が通らなかった（別の項目が残る、確かめられない）ときは、別の方法で消さず、`$REPRO_ROOT` の完全パスと理由を報告して残す。確認で見つかった登録と checkout は変えない。
-- 上の 2 つのどちらで残す場合も、`TARGET_REPO_ROOT` が `null` で `$REPRO_ROOT/repo` に一時 clone を作ったときは、その clone は通常の clone（main worktree）なので `.devcontainer/cleanup-workspace.bash` は回収しない。そのことも報告し、回収は利用者が停止・登録を確かめて個別に判断する。
+- 上の 2 つのどちらで残した `$REPRO_ROOT` も、`$REPRO_ROOT/repo` の一時 clone を含めて、後で `.devcontainer/cleanup-workspace.bash` が調べる。片付けスクリプトは、最後の書き込みから 1 日以上たち、ローカルにしか無い commit・未コミットの変更・locked な worktree・`$REPRO_ROOT` の外に登録した worktree などが無いと確かめられたときだけ、ディレクトリごと消す。確かめられなければ理由をログに出して残す。利用者が停止・登録を確かめて個別に判断するのは、片付けスクリプトが理由を出して残したものだけである。ログの場所と理由の読み方は `.devcontainer/README.md` の「`/tmp` の残骸の定期の片付け（#1617）」に書いてある。
 - 後片付けの保留・失敗は、確認の結果の根拠にしない。後片付けの非 0 を成功に変えない（`|| true` を付けない）。
 - 一覧に書く再現の `place` には、どの HEAD の隔離 worktree で、何を置いたかを書く。一時ディレクトリのパスは書かない。
 

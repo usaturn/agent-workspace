@@ -299,6 +299,155 @@ uv run --project tools/devenv --locked python -m tools.devenv_migration.workspac
 ホストのフォルダ名・GitHub 名・origin・registry の切替はこの CLI では戻さない。
 それらを戻す場合も人が順序を確認し、origin と registry を揃える。
 
+## `/tmp` の残骸の定期の片付け（#1617）
+
+`cleanup-workspace.bash` は、`/tmp` に残ったレビュー用の一時 clone やエージェントの中間出力のうち、
+下の「残す条件」に当たらないと確かめられたものだけをディレクトリごと消す。当たるものと確かめられない
+ものは、理由とパスをログに出して残す。条件の細目は `.devcontainer/cleanup-workspace.bash` の冒頭の説明に定義する。
+
+zsh を開いたとき、前回から 24 時間たっていればバックグラウンドで動く。ログは
+`~/.cache/agent-workspace/cleanup-workspace.log` で、実行のたびに上書きする。
+コンテナの作成時と `install_beforehand.bash` の再実行でも動くが、その出力はこのログには書かれず、
+`install_beforehand.bash` の出力の中に出る。
+
+手で動かすときは、ワークスペースの main worktree で次を実行する（出力は端末に出る）。1 つ目は何も消さず、
+消す予定のものと残す理由だけを表示する。2 つ目は、定期の実行と同じく、下の対象のほかに yarn の
+キャッシュ（`~/.cache/yarn`）も消す。
+
+```bash
+AGENT_WORKSPACE_CLEANUP_DRY_RUN=1 bash .devcontainer/cleanup-workspace.bash
+bash .devcontainer/cleanup-workspace.bash
+```
+
+### 対象
+
+| ログの種類 | パス |
+| --- | --- |
+| `pr-review` | `/tmp/pr-review-*` |
+| `review-fix-planning` | `/tmp/review-fix-planning.*` |
+| `muse` | `/tmp/muse-<12 桁の 16 進数>` |
+| `claude-code` | `/tmp/claude-<uid>/<プロジェクト>/<セッション ID>` と `/tmp/claude-<uid>/s/<番号>` |
+
+`pr-review` のうち `session.json` のあるものは、レビューが保存済みか、担当の停止を確認済みで未着手のまま
+失敗したかのどちらかだと pr-review の helper が確かめられたときに、helper が消す（下の
+「`session.json` のある pr-review のセッション」）。無いものは、準備の途中で止まったと分かる形（直下が
+clone した `repo/` と空の `review-backup/` だけ）のときだけ消す。`claude-code` は自分の uid のものだけを
+対象にし、`CLAUDE_CODE_TMPDIR` で `/tmp` の外を指定したセッションの中間出力は対象にしない。
+
+### 残す条件
+
+どの種類も、次のどれかに当たれば残す。
+
+- シンボリックリンクである
+- 実行中のプロセスが中を cwd にしているか、中のファイルを開いている
+- 中に、最後の書き込みから 1 日たっていないものがある（日数は `AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS` で
+  変えられる）。中を読み切れず、確かめられないときも残す
+
+`session.json` のある pr-review のセッションで片付けスクリプトが調べるのは、この 3 つだけである。その先は
+helper の検査に従うので、この節の残りは当てはまらない。ほかは、次のどれかに当たるときも残す。
+
+- 中を読み切れない、または権限が無くて中身を消し切れない
+- 中に pr-review のセッションがある
+- 中の Git に、消すと失うものがある。中の `.git` を全階層で探し、次のどれかがあればディレクトリ全体を残す
+  - ローカルにしか無い commit（reflog と stash を含む）。外のリポジトリから作った worktree では、
+    外すとどの branch からも辿れなくなる commit
+  - 未コミットの変更（追跡していないファイルを含む）
+  - locked な worktree、studio worktree
+  - 一時 clone と、そこから作った worktree が、別々のディレクトリにある
+  - 状態を読めない `.git`
+
+`/tmp` の外のリポジトリ（ワークスペースや `projects/<name>` など）から作った worktree は、上のどれにも
+当たらなければ、`git worktree remove --force` で登録を外してから消す。登録を外せなければディレクトリを残す。
+
+次のものは調べず、ディレクトリと一緒に消える。残したいものは `/tmp` の外へ移す。worktree なら
+`git worktree lock` でも守れる。
+
+- `.gitignore` で無視されたファイルと、Git の外に置いたファイル
+- `.git` が対象のディレクトリから数えて 4 階層以上深い所にある一時 clone の、未コミットの変更（commit は調べる）
+- `.git` という名前を持たない bare リポジトリ（`git clone --bare` で作ったものなど）。そこにしか無い commit も消える
+
+### `session.json` のある pr-review のセッション
+
+helper は、次のどちらかだと確かめられたセッションだけを消す。
+
+- レビューが保存済みである（`review-backup/` の下書きと、`reviews/` の保存先の内容が一致する）
+- 未着手のまま失敗した（実行の記録から担当の停止を確かめられ、下書きや候補一覧に成果が無い）
+
+どちらの場合も、`worktree/` の HEAD がレビュー対象の commit のままで、未コミットの変更、`.gitignore` で
+無視されたファイル、helper の知らないファイルがどれも無いことを求める。確かめられなければ、
+`skip (unverifiable pr-review session): <パス>: <詳細>` と出して残す。
+
+一方、ローカルにしか無い commit は調べない。`worktree/` で commit を作っても、HEAD を元の commit に戻して
+あれば検査に通る。このとき reflog や、一時 clone の stash・branch にだけある commit は、セッションと一緒に
+消える。要るものは、先に push しておく。
+
+### 動作中の Claude Code と Muse の見分け方
+
+待機中の Claude Code と Muse は、自分の中間出力を cwd にも開いたファイルにも持たないことがある。
+そこで `.devcontainer/agent-tmp-in-use.py` が、動作中のプロセスごとに使うディレクトリを調べる。
+
+- Claude Code: `~/.claude/sessions/<pid>.json` の記録をプロセスの開始時刻と照合してセッション ID を得る。
+  `s/<番号>` は、そのセッションの会話の記録から得る
+- Muse: プロセスが開いているセッションの記録からセッション ID を得る。ディレクトリ名の 12 桁は、
+  その SHA-256 の先頭である
+
+使うディレクトリを特定できない動作中のプロセスがあれば、それが使っている可能性のあるものをまとめて残す。
+
+| 特定できない場合 | 残す範囲 |
+| --- | --- |
+| Claude Code の記録が無い、または読めない | `claude-code` のすべて |
+| Claude Code が起動・再開・`/clear` の後、まだ発言の無いまま待機している | その起動・再開・`/clear` の 10 分前より後に書き込まれた `s/<番号>` |
+| Claude Code が `/clear` の後で、起動時のセッションの中間出力を開いていない | そのプロセスの起動の 10 分前より後に書き込まれた `claude-code` |
+| Muse がセッションの記録を開いていない | `muse` のすべて |
+
+どちらの記録の形式も公式の文書に無く、Claude Code 2.1.358 と Muse 1.5.5 で確かめたものである。
+更新で形式が変わって読めなくなると、消さずに残す側に倒れる。エージェントの動作中に
+`cannot identify every directory ...` が並んで何も消えない状態が続くときは、これを疑う。
+
+### ログの読み方
+
+- `removed <種類> debris: <パス>`: 消したもの。dry-run では `dry-run: would remove <種類> debris: <パス>`
+- `skip (<理由>): <パス>`: 残したもの。helper が残したものには、パスの後ろに `: <詳細>` が付く（複数行になることがある）
+- `<種類> cleanup: removed=<N> skipped=<M>`: 種類ごとの件数。dry-run の `removed` は消す予定の件数
+
+よく出る理由と対処は次のとおりである。残ったものは次の片付けでもう一度調べるので、理由が無くなれば消える。
+不要な commit や変更が理由のものは、そのままでは残り続けるので、中身を確かめてから手で消す（表の下の手順）。
+
+| 理由 | 意味と対処 |
+| --- | --- |
+| `younger than 1d` | 1 日以内に書き込みがあった。何もしなくてよい |
+| `in use by a running process`、`used by running process <pid>` | 使用中。そのプロセスが終わるのを待つ |
+| `cannot identify every directory used by running process <pid>: ...` | 上の「特定できない場合」に当たる。発言の無い待機中なら、そのセッションで発言するか終了すると解消する |
+| `commit exists only in this repository: <SHA> in <パス>` | push していない commit がある（reflog や stash にだけあるものを含む。表示するのは 1 件だけ）。`git -C <パス> show <SHA>` で確かめ、要るなら `git -C <パス> branch <名前> <SHA>` で branch を作って push する |
+| `commit is referenced only by this worktree: <SHA> in <パス>` | worktree を外すと辿れなくなる commit がある（表示するのは 1 件だけ）。要るなら `git -C <パス> branch <名前> <SHA>` で branch を作る。push はしなくてよい |
+| `uncommitted changes: <パス>` | `git -C <パス> status` で確かめ、要るなら commit して push するか、別の場所へ移す |
+| `locked worktree: <パス>` | `git -C <パス> worktree list --verbose` でロックの理由を確かめ、不要なら `git worktree unlock` する |
+| `repository has a worktree outside this directory: <パス>` | 一時 clone から作った worktree が外にある。不要なら、その worktree を先に `git worktree remove` で外す |
+| `pr-review session inside: <パス>` | 中に pr-review のセッションがある。レビューが保存済みかを確かめ、`session.json` があれば、表の下の helper の `cleanup` で先にそのセッションを消す |
+| `unverifiable pr-review session` | helper の検査に通らなかった。`<詳細>` が helper の挙げた理由である。中身が不要なら、表の下の helper の `cleanup` で消す |
+| `no permission to remove the contents of: <パス>` | 書き込みか検索の権限が無いディレクトリがある。中身が不要なら権限を付ける |
+
+使用中でなく、中身が不要だと確かめたものは、利用者が手で消してよい。中に外のリポジトリから作った
+worktree があれば、先に `git worktree remove` で登録を外す。
+
+ただし、`session.json` のある pr-review のセッションは、ほかのディレクトリの中にあるものも含めて、手で消さない。
+worktree の登録を外すだけでは、元のリポジトリに `refs/pr-review/<PR 番号>` が残る。ワークスペースの
+main worktree で helper の `cleanup` を実行すると、登録・ref・ディレクトリをまとめて片付ける。
+
+```bash
+python3 .agents/skills/pr-review/scripts/pr_review_workspace.py cleanup --state '<パス>/session.json'
+```
+
+このコマンドは、レビューが保存済みなら、`worktree/` の未コミットの変更や無視されたファイルも一緒に消す。
+消すのはセッションのディレクトリ全体なので、その直下や `review-backup/` にある helper の知らないファイルと、
+一時 clone の stash・branch も消える。
+保存済みだと確かめられなければ拒否する。拒否されたもの（保存する前に失敗したセッションなど）は、
+`.agents/skills/repo-cleanup-after-merge/SKILL.md` の手順 5 に従って扱う。
+
+使うディレクトリを調べる処理そのものが失敗すると、その種類は 1 件も消さず、
+`cannot list the directories used by running processes` を理由に出し、終了コードを 1 にする。
+定期の実行では終了コードが表示されないので、ログで確かめる。失敗の内容はその直前に出る。
+
 ## コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）
 
 pr-review・review-fix-planning・PR 修正ループなどの使い捨て worktree は `/tmp` の下に作る。
@@ -341,10 +490,10 @@ force・`git worktree prune`・管理側ディレクトリの `rm` は使わな�
 bind mount の上）の本体の無い登録、`gitdir` が正規化された絶対パスとして読めない登録は
 対象外である。本体の無いまま残す登録には理由を出す。
 
-前の章の「ディレクトリ不在や `prunable` だけを根拠に削除しない」と矛盾しない。`prunable`
-は登録パスに接続できないという情報にすぎないが、ここでは overlay/tmpfs の初期化・
-最上位のエントリの不在・管理側の更新時刻という別の事実で本体の消失を示した場合に限って
-外す。
+「ワークスペースの名前と状態の移行（#630）」の章の「ディレクトリ不在や `prunable` だけを根拠に
+削除しない」と矛盾しない。`prunable` は登録パスに接続できないという情報にすぎないが、
+ここでは overlay/tmpfs の初期化・最上位のエントリの不在・管理側の更新時刻という
+別の事実で本体の消失を示した場合に限って外す。
 
 作り直しでは、`/tmp` の下に一時的に作ったものは消える前提である。作り直しの前に
 `git worktree move` を使わずに永続的な場所へ手で移して repair していない本体は保護せず、
