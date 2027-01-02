@@ -6,6 +6,7 @@
   `test_cleanup_refuses_before_save` が、削除の直前の検査で確かめる）。
 - review-fix-planning.* は、使用中・作成から日が浅い・dirty または判定不能な worktree を含むものを残し、
   それ以外を worktree の登録の解除とともに消す。
+- その中の一時 clone は、そこにしか無い commit があれば worktree ごと残し、無ければディレクトリごと消す。
 """
 
 from __future__ import annotations
@@ -41,8 +42,10 @@ review_run = pr_review_workspace._load_script("cleanup_review_run", HELPER_SCRIP
 
 
 def _make_old(path: Path, days: float = 2) -> None:
+    """path と中のすべてのエントリの更新日時を古くする（symlink はリンク自身）。"""
     old = time.time() - days * 24 * 60 * 60
-    os.utime(path, (old, old))
+    for entry in [*path.rglob("*"), path]:
+        os.utime(entry, (old, old), follow_symlinks=False)
 
 
 def _run_cleanup(env_overrides: Mapping[str, str | None], *args: str) -> subprocess.CompletedProcess[str]:
@@ -504,6 +507,67 @@ def test_dry_run_does_not_remove_review_fix_planning_directory(isolated_root: Pa
     assert rfp_dir.exists()
     assert worktree.exists()
     assert str(worktree) in _registered_worktrees(main_repo)
+
+
+def _temporary_clone(tmp_path: Path, debris: Path, name: str, *options: str) -> tuple[Path, Path]:
+    """debris の中に一時 clone と、そこから作った linked worktree を並べる。"""
+    source = tmp_path / f"source-{debris.name}"
+    _init_repo(source)
+    clone = debris / name
+    subprocess.run(["git", "clone", "-q", *options, str(source), str(clone)], check=True)
+    worktree = debris / "worktree"
+    subprocess.run(["git", "-C", str(clone), "worktree", "add", "-q", "--detach", str(worktree), "HEAD"], check=True)
+    return clone, worktree
+
+
+def test_removes_temporary_clones_together_with_their_worktrees(isolated_root: Path, tmp_path: Path) -> None:
+    fix, verify = (isolated_root / f"review-fix-planning.{name}" for name in ("Clone0", "Repo00"))
+    _temporary_clone(tmp_path, fix, "clone")
+    _temporary_clone(tmp_path, verify, "repo", "--no-checkout")
+    _make_old(fix)
+    _make_old(verify)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert not fix.exists(), result.stdout
+    assert not verify.exists(), result.stdout
+
+
+def test_keeps_temporary_clone_and_its_worktree_when_a_commit_exists_only_there(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    debris = isolated_root / "review-fix-planning.Local0"
+    clone, worktree = _temporary_clone(tmp_path, debris, "clone")
+    subprocess.run(
+        ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "local"],
+        cwd=worktree,
+        check=True,
+    )
+    _make_old(debris)
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert (worktree / "README.md").exists()
+    assert set(_registered_worktrees(clone)) == {str(clone), str(worktree)}
+    assert str(debris) in result.stdout
+
+
+def test_keeps_directory_whose_contents_were_written_recently(isolated_root: Path, tmp_path: Path) -> None:
+    debris = isolated_root / "review-fix-planning.Fresh1"
+    note = debris / "logs" / "run.log"
+    note.parent.mkdir(parents=True)
+    _make_old(debris)
+    note.write_text("still running\n", encoding="utf-8")
+    old = time.time() - 2 * 24 * 60 * 60
+    for entry in (note.parent, debris):
+        os.utime(entry, (old, old))
+
+    result = _run_cleanup(_env_for(isolated_root, tmp_path / "no-yarn-cache"))
+
+    assert result.returncode == 0, result.stderr
+    assert note.read_text(encoding="utf-8") == "still running\n"
 
 
 def test_ignores_hyphenated_review_fix_planning_names(isolated_root: Path, tmp_path: Path) -> None:
