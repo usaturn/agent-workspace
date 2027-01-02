@@ -109,6 +109,7 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 | `world` | Resonite のワールド。シーン用の所有 root と制作ガイド | `./scripts/verify.sh` |
 | `item` | Resonite のアイテム・ワールド内ツール。独立した item root と制作・再利用ガイド | `./scripts/verify.sh` |
 | `plugin` | ResoLoop プラグインの source リポジトリ | `./scripts/verify.sh` |
+| `trpg-rag` | TRPG の書籍の校正データと検索用データを置くリポジトリ。公開範囲は `private` だけ | `./scripts/verify.sh` |
 
 - `--kind world` / `--kind item` は作品ごとに 1 つのリポジトリを作る。Dev Container の公開版 `resoloop` と uv を使い、生成時に `resoloop init` で設定・Flux・同梱スキルを用意する。制作済みの checkout に対して init をやり直さない。
 - world・item も同じ手順で登録する。登録後、別途制作を依頼されたら、生成された `docs/production.md` に沿って常設の studio worktree を用意する。`resoloop init` が表示する直接の diff・apply は使わず、AW の `studio_worktree.py run` を使う。オフライン検証は `./scripts/verify.sh`。実機での操作・保存は別に確認する。
@@ -120,6 +121,13 @@ helper は入力を確認し、雛形を生成してローカルで初回 commit
 - 生成と検証にはプラグイン対応の `resoloop` が必要。Dev Container では `.devcontainer/install-resoloop-toolchain.bash` が `usaturn/resoloop` の `main` をビルドして導入する。
 - Git URL から導入する場合は指定した commit のツリー全体、ローカルから導入する場合は追跡済みファイルと Git に無視されない未追跡ファイルがパッケージに入る。`.gitignore` で除外している `.claude/`・`.agents/` や生成物は追跡しない。
 - 導入先（consumer）はプラグインのリポジトリの外に作る。導入先へのプラグインの導入・更新・除去の運用はこのスキルでは扱わない。
+- `trpg-rag` は、TRPG の書籍の校正データと検索用データを置く非公開リポジトリを作る。入力と出力の形式は [profiles/trpg-rag/README.md](profiles/trpg-rag/README.md) にある。
+  - 公開範囲は `private` に固定する（「入力をそろえる」の例外）。未指定でも尋ねずに `--visibility private` を渡す。`public` を指定されたら、`private` に読み替えず、実行せずに断る。
+  - 作業領域を用意した後、helper を実行する前に、書籍の一覧 `trpg-rag.json` を `--work-dir` の直下に置く。値は、利用者の情報か、渡された画像で確かめたものだけを書く。分からなければ利用者に尋ね、検査を通すために推測で埋めない。利用者にも分からない版・刷・欠けている頁は、README.md の「入力」の表にある「分からない」場合の値を書く。
+  - `stage: "generate"` で止まったら、作業領域の `trpg-rag-error.txt` を読む。入力の誤りなら、「終了コードに応じて対応する」の「利用者が原因を直してから」にかかわらず、正しい値を上と同じ方法で確かめて `trpg-rag.json` を直し、同じ `--work-dir` で実行し直す。正しい値を確かめられなければ、止まって報告する。ファイルが無ければ、uv を起動できないなど別の原因である。
+  - 初回 commit ができた後（`state.json` の `commit` が `null` でない）に `trpg-rag.json` を変えても反映されない。
+  - `public` で実行して止まった作業領域は、`private` では再利用できない。パスを報告し、利用者の確認を得て片付けてからやり直す。
+  - 書名、書籍の内容、画像の場所を、公開リポジトリの Issue・PR・commit に書かない。
 
 ## ほかのスキル・profile が使うインターフェース
 

@@ -1,0 +1,4 @@
+description = "TRPG の書籍の校正データと検索用データを置く非公開リポジトリ"
+verify = "./scripts/verify.sh"
+base = "generic"
+post_generate = [["uv", "run", "--no-project", "--python", ">=3.14", "python", ".repo-create-trpg-rag.py.in"]]
