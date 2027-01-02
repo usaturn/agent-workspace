@@ -580,6 +580,11 @@ ERROR で止まる。結果は標準出力の JSON（`name`・`path`・`state`�
 
 スクリプト側には force / reset / clean の経路を用意しない。
 
+PR のレビューで作る一時 clone は、ここで用意した clone の Git データを借りる
+（`.agents/scripts/review_target.py` の `clone`）。clone を消す・移す、または
+`git gc --prune=now` で掃除すると、その時点で残っている一時 clone は読めなくなるので、
+レビューが動いていないときに行う。clone が無い、または壊れているときは、GitHub から全体を clone する。
+
 ## ダウンロードキャッシュの保持（#1510）
 
 WSL2 ホストの `${HOME}/.local/share/agent-workspace/cache` を、コンテナの
