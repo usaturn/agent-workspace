@@ -37,6 +37,7 @@
 #   - 実行中のプロセスが中を cwd にしておらず、中のファイルも開いていない
 #   - 中のすべてのエントリの最後の書き込みから MIN_AGE_DAYS 日たっている
 #   session.json のあるセッションはここまでを調べて helper に渡す。ほかは続けて次も確かめる。
+#   - 中身を消せないディレクトリ（書き込みか検索の権限が無く、空でない）が中に無い
 #   - 中に pr-review のセッション（session.json か review-backup のある pr-review-*）が無い
 #   - 中の git を全階層で調べ、studio worktree・locked な worktree が無い
 #   - 未コミットの変更が無い（深さ 3 までの .git と、外のリポジトリの linked worktree）
@@ -90,8 +91,9 @@ readonly REGISTRY="${AGENT_WORKSPACE_CLEANUP_REGISTRY:-${SCRIPT_ROOT}/projects.t
 # --after-create が渡されたときだけ main が 1 にする。stale worktree 登録の段階の起動条件。
 AFTER_CREATE=0
 
-# 判定の結果。judge_dir と追加の判定が入れ、sweep_dirs が使う。
+# 残す理由。judge_* と追加の判定が入れ、sweep_dir と reap_pr_review_session が表示する。
 KEEP_REASON=""
+# 消す前に外す worktree の物理パス。judge_dir が空にしてから集め、remove_judged_dir が外す。
 WORKTREES_TO_RELEASE=()
 # read_linked_worktrees の結果。どちらも物理パス。
 LINKED_WORKTREES=()
@@ -249,6 +251,23 @@ judge_idle() {
     dir_is_old_enough "$1"
 }
 
+# $1 の中（$1 自身を含む）に、中身を消せないディレクトリが無いかを調べる。あると rm や
+# git worktree remove がそこで失敗し、ほかの中身だけが消えた途中の状態になる。
+# 空のディレクトリは、それ自身の権限によらず消せる。
+judge_removable() {
+    local read_all=1
+    local -a blocked=()
+    find_into blocked "$1" -type d \( ! -writable -o ! -executable \) ! -empty -print0 -quit || read_all=0
+    if [ "${#blocked[@]}" -gt 0 ]; then
+        KEEP_REASON="no permission to remove the contents of: ${blocked[0]}"
+        return 1
+    fi
+    if [ "$read_all" -eq 0 ]; then
+        KEEP_REASON="cannot read everything inside"
+        return 1
+    fi
+}
+
 # 保存・停止の確認は helper だけが行えるので、セッションを親ごと消して迂回しない
 # （Muse は TMPDIR を自分のディレクトリに向けるので、その中にセッションができる）。
 judge_pr_review_sessions_inside() {
@@ -268,9 +287,11 @@ judge_pr_review_sessions_inside() {
     done
 }
 
-# $1（作業ツリー）のリポジトリが、対象のディレクトリ $2（物理パス）と一緒に消えてよいかを調べる。
-judge_vanishing_repository() {
-    local wt="$1" root="$2" local_only path
+# 対象のディレクトリと一緒に消えるリポジトリに、そこにしか無い commit が無いかを調べる。
+# --all に入る worktree ごとの ref（refs/worktree/* など）は、実行した作業ツリーの分だけなので、
+# リポジトリごとではなく、見つけた作業ツリー $1 ごとに呼ぶ。
+judge_local_commits() {
+    local wt="$1" local_only
     KEEP_REASON="unverifiable git state: ${wt}"
     local_only="$(git -C "$wt" rev-list --max-count=1 \
         --all --reflog --not --remotes --glob='refs/pr-review/*' 2>/dev/null)" || return 1
@@ -278,6 +299,13 @@ judge_vanishing_repository() {
         KEEP_REASON="commit exists only in this repository: ${local_only} in ${wt}"
         return 1
     fi
+}
+
+# $1（作業ツリー）のリポジトリの linked worktree が、対象のディレクトリ $2（物理パス）と一緒に
+# 消えてよいかを調べる。一覧はどの作業ツリーから見ても同じなので、リポジトリごとに 1 回でよい。
+judge_vanishing_worktrees() {
+    local wt="$1" root="$2" path
+    KEEP_REASON="unverifiable git state: ${wt}"
     read_linked_worktrees "$wt" || return 1
     if [ "${#LOCKED_WORKTREES[@]}" -gt 0 ]; then
         KEEP_REASON="locked worktree: ${LOCKED_WORKTREES[0]}"
@@ -306,18 +334,20 @@ judge_external_worktree() {
         *) return 1 ;;
     esac
 
-    # 管理ディレクトリに書けないと、git は本体を消した後で登録の解除に失敗する。
-    if [ ! -w "$common/worktrees" ] || [ ! -w "$gitdir" ]; then
+    # 管理ディレクトリを消し切れないと、git は本体を消した後で登録の解除に失敗する。
+    if [ ! -w "$common/worktrees" ]; then
         KEEP_REASON="worktree registration is not writable: ${wt}"
         return 1
     fi
+    judge_removable "$gitdir" || return 1
 
-    mapfile -t reflog < <(git -C "$wt" reflog show --format=%H HEAD 2>/dev/null)
+    # 末尾の -- は、作業ツリーに HEAD という名前のファイルがあっても ref として読ませるため。
+    mapfile -t reflog < <(git -C "$wt" reflog show --format=%H HEAD -- 2>/dev/null)
     wait "$!" || return 1
     # --exclude の 3 つは worktree ごとの ref で、外すと HEAD と一緒に消える。
     lost="$(git -C "$wt" rev-list --max-count=1 HEAD "${reflog[@]}" --not \
         --exclude='refs/bisect/*' --exclude='refs/worktree/*' --exclude='refs/rewritten/*' \
-        --glob='refs/*' 2>/dev/null)" || return 1
+        --glob='refs/*' -- 2>/dev/null)" || return 1
     if [ -n "$lost" ]; then
         KEEP_REASON="commit is referenced only by this worktree: ${lost} in ${wt}"
         return 1
@@ -410,8 +440,11 @@ judge_git_inside() {
         fi
         if [ "$is_external" -eq 1 ]; then
             judge_external_worktree "$wt" "$gitdir" "$common" || return 1
-        elif [ -z "${judged_repositories[$common]:-}" ]; then
-            judge_vanishing_repository "$wt" "$root" || return 1
+            continue
+        fi
+        judge_local_commits "$wt" || return 1
+        if [ -z "${judged_repositories[$common]:-}" ]; then
+            judge_vanishing_worktrees "$wt" "$root" || return 1
             judged_repositories[$common]=1
         fi
     done
@@ -420,7 +453,8 @@ judge_git_inside() {
 # ディレクトリ $1 を消してよいかを調べる。よければ、先に外す worktree を WORKTREES_TO_RELEASE に入れる。
 judge_dir() {
     WORKTREES_TO_RELEASE=()
-    judge_idle "$1" && judge_pr_review_sessions_inside "$1" && judge_git_inside "$1"
+    judge_idle "$1" && judge_removable "$1" \
+        && judge_pr_review_sessions_inside "$1" && judge_git_inside "$1"
 }
 
 # pr-review の準備が、clone の後・セッションの記録を書く前に止まった断片かを調べる。
