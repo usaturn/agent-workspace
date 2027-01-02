@@ -323,7 +323,8 @@ judge_vanishing_worktrees() {
 # 外してよいかを調べ、よければ WORKTREES_TO_RELEASE に足す。パスはどれも物理パス。
 judge_external_worktree() {
     local wt="$1" gitdir="$2" common="$3" tmp_root lost
-    local -a reflog=()
+    # worktree ごとの ref。外すと HEAD と一緒に消えるので、調べる側に入れ、外した後も残る ref から除く。
+    local -a own_refs=('refs/bisect/*' 'refs/worktree/*' 'refs/rewritten/*') reflog=()
     KEEP_REASON="unverifiable git state: ${wt}"
     worktree_is_registered "$wt"
     case $? in
@@ -344,10 +345,8 @@ judge_external_worktree() {
     # 末尾の -- は、作業ツリーに HEAD という名前のファイルがあっても ref として読ませるため。
     mapfile -t reflog < <(git -C "$wt" reflog show --format=%H HEAD -- 2>/dev/null)
     wait "$!" || return 1
-    # --exclude の 3 つは worktree ごとの ref で、外すと HEAD と一緒に消える。
-    lost="$(git -C "$wt" rev-list --max-count=1 HEAD "${reflog[@]}" --not \
-        --exclude='refs/bisect/*' --exclude='refs/worktree/*' --exclude='refs/rewritten/*' \
-        --glob='refs/*' -- 2>/dev/null)" || return 1
+    lost="$(git -C "$wt" rev-list --max-count=1 HEAD "${reflog[@]}" "${own_refs[@]/#/--glob=}" \
+        --not "${own_refs[@]/#/--exclude=}" --glob='refs/*' -- 2>/dev/null)" || return 1
     if [ -n "$lost" ]; then
         KEEP_REASON="commit is referenced only by this worktree: ${lost} in ${wt}"
         return 1

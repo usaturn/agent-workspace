@@ -41,6 +41,18 @@ HELPER_SPEC.loader.exec_module(pr_review_workspace)
 review_run = pr_review_workspace._load_script("cleanup_review_run", HELPER_SCRIPT.with_name("review_run.py"))
 
 
+@pytest.fixture(autouse=True)
+def _without_git_auto_maintenance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """git の自動メンテナンスを止める。
+
+    commit と fetch が裏で始めるメンテナンスは、コマンドが終わった後も .git の中を書き換える。
+    _make_old の途中でファイルが消えたり、古くした後に新しい書き込みが増えたりする。
+    """
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+
+
 def _make_old(path: Path, days: float = 2) -> None:
     """path と中のすべてのエントリの更新日時を古くする（symlink はリンク自身）。"""
     old = time.time() - days * 24 * 60 * 60
