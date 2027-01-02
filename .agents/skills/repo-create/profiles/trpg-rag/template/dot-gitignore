@@ -1,0 +1,83 @@
+# 後の規則が優先される。検証（scripts/verify.sh）はこのファイルの規則だけで判定する。
+
+# 開発の生成物・認証情報
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+*.swp
+.env
+.env.*
+
+# 書籍の画像・PDF と、それらをまとめた書庫
+*.[Pp][Nn][Gg]
+*.[Ww][Ee][Bb][Pp]
+*.[Jj][Pp][Gg]
+*.[Jj][Pp][Ee][Gg]
+*.[Tt][Ii][Ff]
+*.[Tt][Ii][Ff][Ff]
+*.[Gg][Ii][Ff]
+*.[Bb][Mm][Pp]
+*.[Hh][Ee][Ii][Cc]
+*.[Aa][Vv][Ii][Ff]
+*.[Jj][Pp]2
+*.[Pp][Dd][Ff]
+*.[Zz][Ii][Pp]
+*.[Cc][Bb][Zz]
+*.7[Zz]
+*.[Rr][Aa][Rr]
+*.[Tt][Aa][Rr]
+*.[Tt][Aa][Rr].*
+*.[Tt][Gg][Zz]
+
+# DB と検索用の索引
+*.[Dd][Bb]
+*.[Dd][Bb]-*
+*.[Ss][Qq][Ll][Ii][Tt][Ee]*
+*.[Dd][Uu][Cc][Kk][Dd][Bb]*
+*.[Ww][Aa][Ll]
+*.[Ff][Aa][Ii][Ss][Ss]
+
+# モデルと埋め込み
+*.[Gg][Gg][Uu][Ff]
+*.[Ss][Aa][Ff][Ee][Tt][Ee][Nn][Ss][Oo][Rr][Ss]
+*.[Oo][Nn][Nn][Xx]
+*.[Pp][Tt]
+*.[Pp][Tt][Hh]
+*.[Cc][Kk][Pp][Tt]
+*.[Bb][Ii][Nn]
+*.[Nn][Pp][YyZz]
+*.[Tt][Rr][Aa][Ii][Nn][Ee][Dd][Dd][Aa][Tt][Aa]
+
+# OCR の結果に使われるデータ形式。開発で要るファイルは、そのパスだけを ! で戻す
+*.[Jj][Ss][Oo][Nn]
+*.[Jj][Ss][Oo][Nn][Ll]
+*.[Pp][Aa][Rr][Qq][Uu][Ee][Tt]
+*.[Tt][Xx][Tt]
+*.[Cc][Ss][Vv]
+*.[Tt][Ss][Vv]
+*.[Xx][Mm][Ll]
+*.[Hh][Tt][Mm][Ll]
+*.[Hh][Oo][Cc][Rr]
+
+# 校正データ。books/ の配下ではこの 3 種類だけを追跡する
+/books/**
+!/books/**/
+!/books/**/*.jsonl
+!/books/**/*.parquet
+!/books/**/manifest.json
+
+# OCR の作業物は books/ の中でも追跡しない
+[Oo][Cc][Rr]/
+# books/ の直下は書籍 ID なので、ID が OCR でも追跡する
+!/books/[Oo][Cc][Rr]/
+/books/**/[Oo][Cc][Rr].*
+*.[Oo][Cc][Rr].*
+[Oo][Cc][Rr].[Mm][Dd]
+
+# 必須のファイル。利用者の global の除外設定で初回 commit から漏れないようにする
+!/books.toml
+!/game.toml
+!/scripts/
+!/scripts/check_metadata.py

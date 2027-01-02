@@ -1,0 +1,108 @@
+"""作業領域の trpg-rag.json から books.toml と game.toml を書く。repo-create が初回 commit の前に 1 回だけ実行する。"""
+
+import json
+import sys
+import tomllib
+from pathlib import Path
+
+UNKNOWN = "未確認"
+TOP_KEYS = {"version", "system", "books"}
+BOOK_KEYS = ("id", "title", "edition", "printing", "images", "missing_pages", "missing_pages_basis")
+GAME = """\
+version = 1
+name = {name}
+
+[policy]
+full_text = false     # 本文の全文を収録しない（要約と構造化データだけを収録する）
+separate_gm = false   # GM 向けの情報を区別しない
+external_ocr = false  # 画像を外部の OCR サービスに送らない
+"""
+
+
+class InputError(Exception):
+    """入力か公開範囲に問題がある。"""
+
+
+def check_visibility(work_dir: Path) -> None:
+    state = json.loads((work_dir / "state.json").read_text(encoding="utf-8"))
+    if state["inputs"]["visibility"] != "private":
+        raise InputError(
+            "種類 trpg-rag は非公開（--visibility private）でだけ作れます。この作業領域は private で再利用できません"
+        )
+
+
+def check_keys(where: str, value: object, keys: set[str]) -> None:
+    if not isinstance(value, dict):
+        raise InputError(f"{where}: JSON のオブジェクトにしてください")
+    if value.keys() != keys:
+        missing = ", ".join(sorted(keys - value.keys())) or "なし"
+        unknown = ", ".join(sorted(value.keys() - keys)) or "なし"
+        raise InputError(f"{where}: キーが違います（不足: {missing} / 不明: {unknown}）")
+
+
+def load_input(work_dir: Path) -> tuple[dict, dict]:
+    path = work_dir / "trpg-rag.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise InputError(f"入力を UTF-8 の JSON として読めません: {path}: {exc}") from exc
+    check_keys("trpg-rag.json", data, TOP_KEYS)
+    books = data["books"] if isinstance(data["books"], list) else []
+    for number, book in enumerate(books, 1):
+        check_keys(f"{number} 冊目", book, set(BOOK_KEYS))
+        for key in ("edition", "printing"):
+            if book[key] is None:
+                book[key] = UNKNOWN
+    policy = {"full_text": False, "separate_gm": False, "external_ocr": False}
+    return (
+        {"version": data["version"], "books": books},
+        {"version": 1, "name": data["system"], "policy": policy},
+    )
+
+
+def quote(value: object) -> str:
+    # 検査済みの値（1 行の文字列・整数・文字列の配列）では、JSON の書き方がそのまま TOML になる。
+    # DEL は検査で拒否している。
+    return json.dumps(value, ensure_ascii=False)
+
+
+def write_toml(path: Path, text: str, expected: dict) -> None:
+    path.write_text(text, encoding="utf-8")
+    if tomllib.loads(path.read_text(encoding="utf-8")) != expected:
+        raise InputError(f"{path.name} に書いた値が入力と一致しません")
+
+
+def generate(root: Path, work_dir: Path) -> None:
+    check_visibility(work_dir)
+    books, game = load_input(work_dir)
+
+    sys.path.insert(0, str(root / "scripts"))
+    from check_metadata import check_books, check_game
+
+    if errors := check_books(books) + check_game(game):
+        raise InputError("\n".join(errors))
+    tables = ["\n".join(["[[books]]", *(f"{key} = {quote(book[key])}" for key in BOOK_KEYS)]) for book in books["books"]]
+    write_toml(root / "books.toml", "\n\n".join(["version = 1", *tables]) + "\n", books)
+    write_toml(root / "game.toml", GAME.format(name=quote(game["name"])), game)
+
+
+def main() -> int:
+    sys.dont_write_bytecode = True
+    root = Path.cwd()
+    work_dir = root.parent
+    error_file = work_dir / "trpg-rag-error.txt"
+    error_file.unlink(missing_ok=True)
+    try:
+        generate(root, work_dir)
+        Path(__file__).unlink()
+    except Exception as exc:
+        # helper は標準エラーを表示しないので、想定外の失敗も作業領域に残す。
+        reason = str(exc) if isinstance(exc, InputError) else f"想定外の失敗: {type(exc).__name__}: {exc}"
+        error_file.write_text(reason + "\n", encoding="utf-8", errors="backslashreplace")
+        print(reason, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
