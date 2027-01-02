@@ -12,11 +12,14 @@ import sys
 import tempfile
 import tomllib
 import unicodedata
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 Json = dict[str, Any]
+# 頁の範囲（両端を含む）。日時のような大きい番号では範囲も大きくなるので、1 頁ずつの集合に展開しない。
+Span = tuple[int, int]
 BOOK_KEYS = {"folder", "id", "title", "edition", "printing", "seen", "missing_on_paper"}
 SEEN_KEYS = {"image", "book", "printed_pages"}
 BASIS_NOTES = {
@@ -46,6 +49,15 @@ def write(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def exists(path: Path) -> bool:
+    # Path.exists は、権限などで調べられないときも「無い」と答える。取り違えないように、ほかの OSError は上に渡す。
+    try:
+        path.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return False
+    return True
+
+
 def load(path: Path) -> Json:
     try:
         value = json.loads(path.read_bytes())
@@ -68,9 +80,9 @@ def may_change(request: Json) -> bool:
     if request["work_dir"] is None:
         return True
     state = Path(request["work_dir"]) / "state.json"
-    if not state.exists(follow_symlinks=False):
-        return True
     try:
+        if not exists(state):
+            return True
         value = json.loads(state.read_bytes())
         return value["create"] is None
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -89,7 +101,7 @@ def start(root: Path, images: Path, system: str, repo_name: str | None, work_dir
     setup = root.resolve() / ".setup" / key
     path = setup / "request.json"
     request: Json = {"version": 1, "images": real, "system": system, "repo_name": None, "work_dir": None}
-    if path.exists():
+    if exists(path):
         request = load(path)
     new_dir = None if work_dir is None else str(work_dir.resolve(strict=True))
     for field, value in (("repo_name", repo_name), ("work_dir", new_dir)):
@@ -167,6 +179,9 @@ def check(survey_path: Path, books_path: Path, books_toml: Path | None, dropped:
     for book in books["books"]:
         source = surveyed[book["folder"]]
         seen = {entry["image"]: entry for entry in book["seen"]}
+        counts = Counter(entry["image"] for entry in book["seen"])
+        if repeated := [path for path, count in counts.items() if count > 1]:
+            problems.append(f"{book['id']}: 同じ画像の記録が seen に複数あります。1 件にまとめてください: {repeated}")
         if strangers := sorted(set(seen) - {image["path"] for image in source["images"]}):
             problems.append(f"{book['id']}: 別のフォルダの画像が seen にあります: {strangers}")
         found: dict[str, list[str]] = {}
@@ -204,28 +219,42 @@ def page_number(text: str) -> int | None:
     return int(text) if re.fullmatch(r"[0-9]+", text) else None
 
 
-def page_range(text: str) -> range | None:
+def page_span(text: str) -> Span | None:
     match = re.fullmatch(r"([0-9]+)(?:-([0-9]+))?", unicodedata.normalize("NFKC", text).strip())
     if match is None:
         return None
     first, last = int(match[1]), int(match[2] or match[1])
     if first > last:
         raise Stop(f"頁の範囲が逆です: {text}")
-    return range(first, last + 1)
+    return first, last
 
 
-def spans(numbers: set[int]) -> list[tuple[int, int]]:
-    result: list[tuple[int, int]] = []
-    for number in sorted(numbers):
-        if result and result[-1][1] == number - 1:
-            result[-1] = (result[-1][0], number)
+def merge(spans: Iterable[Span]) -> list[Span]:
+    """重なる範囲と続く範囲をまとめ、昇順に並べる。"""
+    result: list[Span] = []
+    for first, last in sorted(spans):
+        if result and first <= result[-1][1] + 1:
+            result[-1] = (result[-1][0], max(result[-1][1], last))
         else:
-            result.append((number, number))
+            result.append((first, last))
     return result
 
 
-def texts(numbers: set[int]) -> list[str]:
-    return [str(first) if first == last else f"{first}-{last}" for first, last in spans(numbers)]
+def without(spans: Iterable[Span], numbers: set[int]) -> list[Span]:
+    """範囲から、頁を除く。"""
+    result: list[Span] = []
+    for first, last in spans:
+        for number in sorted(number for number in numbers if first <= number <= last):
+            if first < number:
+                result.append((first, number - 1))
+            first = number + 1
+        if first <= last:
+            result.append((first, last))
+    return result
+
+
+def texts(spans: Iterable[Span]) -> list[str]:
+    return [str(first) if first == last else f"{first}-{last}" for first, last in spans]
 
 
 def missing_pages(source: Json, book: Json) -> Json:
@@ -243,17 +272,18 @@ def missing_pages(source: Json, book: Json) -> Json:
         and all((image["frames"] or 1) == 1 for image in main)
     )
 
-    on_paper: set[int] = set()
+    on_paper: list[Span] = []
     other_pages: list[str] = []
     for text in book["missing_on_paper"]:
-        pages = page_range(text)
-        if pages is None:
+        span = page_span(text)
+        if span is None:
             other_pages.append(text)
         else:
-            on_paper |= set(pages)
-    present = {page_number(page) for pages in printed.values() for page in pages or []}
-    gaps = {number for first, last in source["gaps"] for number in range(first, last + 1)} if matched else set()
-    others = {image["file_number"] for image in source["images"] if image not in main}
+            on_paper.append(span)
+    numbers = {page_number(page) for pages in printed.values() for page in pages or []}
+    present = {number for number in numbers if number is not None}
+    gaps: list[Span] = [(first, last) for first, last in source["gaps"]]
+    others = {image["file_number"] for image in source["images"] if image not in main} - {None}
 
     upper = 0
     if matched:
@@ -266,25 +296,28 @@ def missing_pages(source: Json, book: Json) -> Json:
             if pages:
                 upper = image["file_number"]
                 break
-    inferred = {number for number in gaps if number <= upper}
-    if not matched or inferred & others:
-        missing, basis = on_paper - present, "unknown"
-        undecided = [f"{first}-{last}" if first != last else str(first) for first, last in source["gaps"]]
+    # upper は主系列にある番号なので、飛びの途中には来ない。
+    inferred = [(first, last) for first, last in gaps if last <= upper]
+    if not matched or any(first <= number <= last for first, last in inferred for number in others):
+        missing, basis, undecided = without(merge(on_paper), present), "unknown", gaps
     else:
         seen_numbers = {image["file_number"] for image in confirmed}
-        by_paper = set(on_paper)
-        for first, last in spans(inferred):
-            if (first == 1 or first - 1 in seen_numbers) and last + 1 in seen_numbers:
-                by_paper |= set(range(first, last + 1))
-        missing = (inferred | on_paper - {image["file_number"] for image in main}) - present
-        basis = "printed" if missing and missing <= by_paper else "file_names"
-        undecided = texts(gaps - inferred)
+        between = [
+            (first, last)
+            for first, last in inferred
+            if (first == 1 or first - 1 in seen_numbers) and last + 1 in seen_numbers
+        ]
+        by_paper = merge(on_paper + between)
+        missing = without(merge(inferred + without(on_paper, {image["file_number"] for image in main})), present)
+        proven = all(any(low <= first and last <= high for low, high in by_paper) for first, last in missing)
+        basis = "printed" if missing and proven else "file_names"
+        undecided = gaps[len(inferred) :]
     return {
         "missing_pages": texts(missing),
         "missing_pages_basis": basis,
         "basis_note": BASIS_NOTES[basis],
         "missing_other_pages": other_pages,
-        "undecided_gaps": undecided,
+        "undecided_gaps": texts(undecided),
     }
 
 
@@ -308,7 +341,7 @@ def prepare(request_path: Path, survey_path: Path, books_path: Path, output: Pat
 
 
 def read_lines(path: Path, accept: Callable[[Json], bool]) -> tuple[bytes, list[Json]]:
-    if not path.exists():
+    if not exists(path):
         return b"", []
     data = path.read_bytes()
     rows = []

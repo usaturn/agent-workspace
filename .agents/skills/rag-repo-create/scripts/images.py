@@ -75,6 +75,14 @@ def inspect(root: Path, relative: str) -> Page:
     return Page(relative, digest, width, height, frames, None)
 
 
+def is_file(path: Path) -> bool:
+    # Path.exists・is_file は、権限などで調べられないときも「無い」と答える。切れた symlink だけを除き、ほかは止める。
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
 def walk(root: Path) -> tuple[dict[str, list[str]], list[str], list[str]]:
     def fail(error: OSError) -> None:
         raise error
@@ -92,8 +100,7 @@ def walk(root: Path) -> tuple[dict[str, list[str]], list[str], list[str]]:
         for name in sorted(files):
             path = base / name
             relative = path.relative_to(root).as_posix()
-            regular = path.exists() and stat.S_ISREG(path.stat().st_mode)
-            if regular and not name.startswith(".") and path.suffix.lower() in SUFFIXES:
+            if is_file(path) and not name.startswith(".") and path.suffix.lower() in SUFFIXES:
                 folders.setdefault(folder, []).append(relative)
             else:
                 others.append(relative)
@@ -125,10 +132,12 @@ def read_numbers(pages: list[Page]) -> str | None:
         keys = [
             index for index, values in enumerate(columns) if index != position and len(set(values)) * 2 <= len(group)
         ]
+        # 名前にある # と * を、位置を表す # と * と区別する。区別しないと、別の系列が同じ名前になって混ざる。
+        literals = [re.sub(r"[#*\\]", r"\\\g<0>", text) for text in texts]
         for page in group:
             numbers = names[page.path][1]
-            label = texts[0]
-            for index, text in enumerate(texts[1:]):
+            label = literals[0]
+            for index, text in enumerate(literals[1:]):
                 label += ("#" if index == position else str(numbers[index]) if index in keys else "*") + text
             page.file_number, page.series = numbers[position], label
             members[label].append(page)
@@ -262,11 +271,35 @@ def write(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def eight_bits(image: Any) -> Any:
+    """8 ビットを超える階調を 0〜255 に縮める。convert だけでは、255 を超える値がすべて白になる。"""
+    if image.mode.startswith("I;16"):
+        # 値の範囲はビット数で決まる。12 ビットの TIFF もこのモードで開く。
+        top = (1 << (image.tag_v2[258][0] if image.format == "TIFF" else 16)) - 1
+        table = [round(min(value, top) * 255 / top) for value in range(1 << 16)]
+        if "transparency" in image.info:
+            table[image.info["transparency"]] = 255
+        gray = image.convert("I").point(table, "L")
+        gray.info.pop("transparency", None)
+        return gray
+    if image.mode in ("I", "F"):
+        # 値の範囲が形式から決まらないので、画素の最小を黒、最大を白にする。
+        low, high = image.getextrema()
+        scale = 255 / ((high - low) or 1)
+        return image.point(lambda value: value * scale - low * scale).convert("L")
+    return image
+
+
 def view(source: Path, output: Path, frame: int, side: int) -> None:
     with pillow().open(source, formats=FORMATS) as image:
         image.seek(frame)
-        small = image.convert("RGB")
+        small = eight_bits(image)
+        # RGB への変換は透過を捨て、透明な所の下の色（多くは黒）を出すので、白い背景に重ねる。
+        small = small.convert("RGBA" if small.has_transparency_data else "RGB")
         small.thumbnail((side, side))
+        if small.mode == "RGBA":
+            white = pillow().new("RGBA", small.size, "white")
+            small = pillow().alpha_composite(white, small).convert("RGB")
         small.save(output, format="PNG")
 
 
