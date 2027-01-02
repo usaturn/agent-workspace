@@ -101,7 +101,7 @@ test "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$TARGET_REPO_ROOT" rev-parse 
 
 - 1 のどれかに当たらない（実体が無い、移動した、`prunable`、管理領域に書けない、照合できない）とき、または 2 を Git が拒否したとき（未コミットの変更、lock、登録の食い違い）は、`--force` や `rm` に切り替えない。登録と `$REPRO_ROOT` を残し、`$WT` と `$REPRO_ROOT` の完全パスと理由を報告し、`.devcontainer/cleanup-workspace.bash` に任せる。存在しないパスへの `worktree remove` は `--force` が無くても登録を消し、管理領域が読み取り専用だと Git は本体を消した後に登録の解除で失敗して本体を戻せないので、1 を省かない。
 - 3 が拒否された、承認を求められた、または 3 の一時 clone の確認が通らなかった（別の項目が残る、確かめられない）ときは、別の方法で消さず、`$REPRO_ROOT` の完全パスと理由を報告して残す。確認で見つかった登録と checkout は変えない。
-- 上の 2 つのどちらで残す場合も、`TARGET_REPO_ROOT` が `null` で `$REPRO_ROOT/repo` に一時 clone を作ったときは、その clone は通常の clone（main worktree）なので `.devcontainer/cleanup-workspace.bash` は回収しない。そのことも報告し、回収は利用者が停止・登録を確かめて個別に判断する。
+- 上の 2 つのどちらで残した `$REPRO_ROOT` も、`$REPRO_ROOT/repo` の一時 clone を含めて、後で `.devcontainer/cleanup-workspace.bash` が調べる。片付けスクリプトは、最後の書き込みから 1 日以上たち、ローカルにしか無い commit・未コミットの変更・locked な worktree・`$REPRO_ROOT` の外に登録した worktree などが無いと確かめられたときだけ、ディレクトリごと消す。確かめられなければ理由をログに出して残す。利用者が停止・登録を確かめて個別に判断するのは、片付けスクリプトが理由を出して残したものだけである。ログの場所と理由の読み方は `.devcontainer/README.md` の「`/tmp` の残骸の定期の片付け（#1617）」に書いてある。
 - 後片付けの保留・失敗は、確認の結果の根拠にしない。後片付けの非 0 を成功に変えない（`|| true` を付けない）。
 - 一覧に書く再現の `place` には、どの HEAD の隔離 worktree で、何を置いたかを書く。一時ディレクトリのパスは書かない。
 

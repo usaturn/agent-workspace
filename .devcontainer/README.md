@@ -299,6 +299,112 @@ uv run --project tools/devenv --locked python -m tools.devenv_migration.workspac
 ホストのフォルダ名・GitHub 名・origin・registry の切替はこの CLI では戻さない。
 それらを戻す場合も人が順序を確認し、origin と registry を揃える。
 
+## `/tmp` の残骸の定期の片付け（#1617）
+
+`cleanup-workspace.bash` は、`/tmp` に残ったレビュー用の一時 clone やエージェントの中間出力のうち、
+下の「残す条件」に当たらないと確かめられたものだけをディレクトリごと消す。当たるものと確かめられない
+ものは、理由とパスをログに出して残す。条件の細目は `.devcontainer/cleanup-workspace.bash` の冒頭の説明に定義する。
+
+zsh を開いたとき、前回から 24 時間たっていればバックグラウンドで動く。ログは
+`~/.cache/agent-workspace/cleanup-workspace.log` で、実行のたびに上書きする。
+コンテナの作成時と `install_beforehand.bash` の再実行でも動く。手で動かすときは、ワークスペースの
+main worktree で次を実行する（出力は端末に出る）。1 つ目は何も消さず、消す予定のものと残す理由だけを表示する。
+
+```bash
+AGENT_WORKSPACE_CLEANUP_DRY_RUN=1 bash .devcontainer/cleanup-workspace.bash
+bash .devcontainer/cleanup-workspace.bash
+```
+
+### 対象
+
+| ログの種類 | パス |
+| --- | --- |
+| `pr-review` | `/tmp/pr-review-*` |
+| `review-fix-planning` | `/tmp/review-fix-planning.*` |
+| `muse` | `/tmp/muse-<12 桁の 16 進数>` |
+| `claude-code` | `/tmp/claude-<uid>/<プロジェクト>/<セッション ID>` と `/tmp/claude-<uid>/s/<番号>` |
+
+`pr-review` のうち `session.json` のあるものは、pr-review の helper がレビューの保存と担当の停止を
+確かめて消す。無いものは、準備の途中で止まったと分かる形（直下が clone した `repo/` と空の
+`review-backup/` だけ）のときだけ消す。`claude-code` は自分の uid のものだけを対象にし、
+`CLAUDE_CODE_TMPDIR` で `/tmp` の外を指定したセッションの中間出力は対象にしない。
+
+### 残す条件
+
+次のどれかに当たれば残す。
+
+- 実行中のプロセスが中を cwd にしているか、中のファイルを開いている
+- 中に、最後の書き込みから 1 日たっていないものがある（日数は `AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS` で変えられる）
+- シンボリックリンクである、中を読み切れない、または権限が無くて中身を消し切れない
+- 中に pr-review のセッションがある
+- 中の Git に、消すと失うものがある。中の `.git` を全階層で探し、次のどれかがあればディレクトリ全体を残す
+  - ローカルにしか無い commit（reflog と stash を含む）。外のリポジトリから作った worktree では、
+    外すとどの branch からも辿れなくなる commit
+  - 未コミットの変更（追跡していないファイルを含む）
+  - locked な worktree、studio worktree
+  - 一時 clone と、そこから作った worktree が、別々のディレクトリにある
+  - 状態を読めない `.git`
+
+`/tmp` の外のリポジトリ（ワークスペースや `projects/<name>` など）から作った worktree は、上のどれにも
+当たらなければ、`git worktree remove --force` で登録を外してから消す。登録を外せなければディレクトリを残す。
+
+次のものは調べず、ディレクトリと一緒に消える。残したいものは `/tmp` の外へ移す。worktree なら
+`git worktree lock` でも守れる。
+
+- `.gitignore` で無視されたファイルと、Git の外に置いたファイル
+- `.git` が対象のディレクトリから数えて 4 階層以上深い所にある一時 clone の、未コミットの変更（commit は調べる）
+
+### 動作中の Claude Code と Muse の見分け方
+
+待機中の Claude Code と Muse は、自分の中間出力を cwd にも開いたファイルにも持たないことがある。
+そこで `.devcontainer/agent-tmp-in-use.py` が、動作中のプロセスごとに使うディレクトリを調べる。
+
+- Claude Code: `~/.claude/sessions/<pid>.json` の記録をプロセスの開始時刻と照合してセッション ID を得る。
+  `s/<番号>` は、そのセッションの会話の記録から得る
+- Muse: プロセスが開いているセッションの記録からセッション ID を得る。ディレクトリ名の 12 桁は、
+  その SHA-256 の先頭である
+
+使うディレクトリを特定できない動作中のプロセスがあれば、それが使っている可能性のあるものをまとめて残す。
+
+| 特定できない場合 | 残す範囲 |
+| --- | --- |
+| Claude Code の記録が無い、または読めない | `claude-code` のすべて |
+| Claude Code が起動・再開・`/clear` の後、まだ発言の無いまま待機している | その起動・再開・`/clear` の 10 分前より後に書き込まれた `s/<番号>` |
+| Claude Code が `/clear` の後で、起動時のセッションの中間出力を開いていない | そのプロセスの起動の 10 分前より後に書き込まれた `claude-code` |
+| Muse がセッションの記録を開いていない | `muse` のすべて |
+
+どちらの記録の形式も公式の文書に無く、Claude Code 2.1.358 と Muse 1.5.5 で確かめたものである。
+更新で形式が変わって読めなくなると、消さずに残す側に倒れる。エージェントの動作中に
+`cannot identify every directory ...` が並んで何も消えない状態が続くときは、これを疑う。
+
+### ログの読み方
+
+- `removed <種類> debris: <パス>`: 消したもの。dry-run では `dry-run: would remove <種類> debris: <パス>`
+- `skip (<理由>): <パス>`: 残したもの
+- `<種類> cleanup: removed=<N> skipped=<M>`: 種類ごとの件数。dry-run の `removed` は消す予定の件数
+
+よく出る理由と対処は次のとおりである。残ったものは次の片付けでもう一度調べるので、理由が無くなれば消える。
+
+| 理由 | 意味と対処 |
+| --- | --- |
+| `younger than 1d` | 1 日以内に書き込みがあった。何もしなくてよい |
+| `in use by a running process`、`used by running process <pid>` | 使用中。そのプロセスが終わるのを待つ |
+| `cannot identify every directory used by running process <pid>: ...` | 上の「特定できない場合」に当たる。発言の無い待機中なら、そのセッションで発言するか終了すると解消する |
+| `commit exists only in this repository: <SHA> in <パス>` | push していない commit がある。`git -C <パス> show <SHA>` で確かめ、要るなら push する |
+| `commit is referenced only by this worktree: <SHA> in <パス>` | worktree を外すと辿れなくなる commit がある。要るなら branch を付ける |
+| `uncommitted changes: <パス>` | `git -C <パス> status` で確かめ、要るなら commit して push するか、別の場所へ移す |
+| `locked worktree: <パス>` | `git -C <パス> worktree list --verbose` でロックの理由を確かめ、不要なら `git worktree unlock` する |
+| `repository has a worktree outside this directory: <パス>` | 一時 clone から作った worktree が外にある。不要なら、その worktree を先に `git worktree remove` で外す |
+| `pr-review session inside: <パス>` | 中に pr-review のセッションがある。レビューが保存済みかを確かめる |
+| `no permission to remove the contents of: <パス>` | 書き込みか検索の権限が無いディレクトリがある。中身が不要なら権限を付ける |
+
+使用中でなく、中身が不要だと確かめたものは、利用者が手で消してよい。中に外のリポジトリから作った
+worktree があれば、先に `git worktree remove` で登録を外す。
+
+使うディレクトリを調べる処理そのものが失敗すると、その種類は 1 件も消さず、
+`cannot list the directories used by running processes` を理由に出し、終了コードを 1 にする。
+定期の実行では終了コードが表示されないので、ログで確かめる。失敗の内容はその直前に出る。
+
 ## コンテナの作り直しで本体が消えた `/tmp` の worktree の登録（#1087）
 
 pr-review・review-fix-planning・PR 修正ループなどの使い捨て worktree は `/tmp` の下に作る。
