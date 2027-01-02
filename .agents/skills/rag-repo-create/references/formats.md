@@ -54,7 +54,7 @@ tmp/trpg-rag/
 | `request` | 依頼したい画像。差し替えで直らない見込みなら `null` とし、理由を `cause` に書く |
 | `status` | `open`・`requested`・`received`・`resolved`・`unavailable` |
 
-`books.py ledger` が足すのは、開けない画像（`unreadable`）だけである。同じ `book`・`image` の依頼があれば、`status` によらず足さない。渡されていない頁は載せない。
+`books.py ledger` が足すのは、開けない画像（`unreadable`）だけである。同じ `book`・`image` の依頼があれば、`status` によらず足さない。渡されていない頁は載せない。依頼が 1 件も無ければ、空のファイルになる。
 
 ## 見た記録 `books.json`
 

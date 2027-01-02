@@ -445,7 +445,8 @@ def ledger(survey_path: Path, books_path: Path, books_toml: Path, output_root: P
                 **missing_pages(source, book),
             }
         )
-    if additions:
+    # 依頼が無くても一覧を作る。無いままだと、依頼が 0 件なのか、作り忘れたのかを区別できない。
+    if additions or not exists(requests_path):
         writes.append((requests_path, requests_data + b"".join(encode(row, None) for row in additions)))
     for path, data in writes:
         path.parent.mkdir(parents=True, exist_ok=True)
