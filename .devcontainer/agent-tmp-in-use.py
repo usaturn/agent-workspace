@@ -6,7 +6,8 @@ cleanup-workspace.bash が、終了したセッションの分だけを消すた
     python3 .devcontainer/agent-tmp-in-use.py claude <TMP_ROOT>/claude-<uid>
     python3 .devcontainer/agent-tmp-in-use.py muse <TMP_ROOT>
 
-標準出力は NUL で終わるレコードで、欄の区切りはタブ。パスはどれも物理パス。
+標準出力は NUL で終わるレコードで、欄の区切りはタブ。パスはどれも物理パス。use をすべて出してから
+unknown を出す（先に当たったものを残す理由にしても、使用中と分かっているものが「特定できない」にならない）。
 
     use <pid> <パス>
         動作中のプロセスが使うディレクトリ。
@@ -29,15 +30,19 @@ import json
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 MUSE_SESSION = re.compile(rf"({UUID})(?:\.json)?(?: \(deleted\))?")
 # 記録の時刻より少し前に作られたディレクトリも、そのセッションのものとみなす幅。
 MARGIN_SECONDS = 10 * 60
+
+# 出力の 1 レコードの欄
+type Record = tuple[object, ...]
 
 
 class UnidentifiedError(Exception):
@@ -49,13 +54,23 @@ class ClaudeSession:
     config_dir: Path
     session_id: str
     was_cleared: bool
-    # epoch 秒。起動と、今のセッションの始まり（/clear をしていなければ起動と同じ）から MARGIN_SECONDS 前
-    process_since: int
-    session_since: int
+    # epoch 秒。起動と、今のセッションの始まり（/clear をしていなければ起動と同じ）
+    process_started: float
+    session_started: float
 
 
-def report(*fields: object) -> None:
-    sys.stdout.buffer.write(os.fsencode("\t".join(map(str, fields))) + b"\0")
+def process_stat(process: Path) -> list[str]:
+    """/proc/<pid>/stat の 3 番目の欄（状態）から後ろ。"""
+    # comm は空白や括弧を含み得るので、最後の ") " より後ろで数える。
+    return (process / "stat").read_text(errors="replace").rpartition(") ")[2].split()
+
+
+def is_running(process: Path) -> bool:
+    """終了していなければ True。親に回収されるまでは、終了しても /proc/<pid> が残る。"""
+    try:
+        return process_stat(process)[0] not in ("Z", "X")
+    except FileNotFoundError, ProcessLookupError:
+        return False
 
 
 def open_files(process: Path) -> list[str]:
@@ -90,8 +105,7 @@ def find_claude_session(process: Path) -> ClaudeSession | None:
     is_claude = (process / "comm").read_bytes() == b"claude\n"
     # 別の名前で起動した Claude Code は、自分の環境の設定ディレクトリに記録があるかどうかで見分ける。
     config_dir = claude_config_dir(process_environment(process) if is_claude else os.environ)
-    # comm は空白や括弧を含み得るので、最後の ") " より後ろで数える。
-    process_start = (process / "stat").read_text(errors="replace").rpartition(") ")[2].split()[19]
+    process_start = process_stat(process)[19]
     try:
         record = json.loads((config_dir / "sessions" / f"{process.name}.json").read_bytes())
     except FileNotFoundError:
@@ -121,14 +135,29 @@ def find_claude_session(process: Path) -> ClaudeSession | None:
         config_dir,
         session_id,
         was_cleared="sessionSince" in record,
-        process_since=int(started_at / 1000) - MARGIN_SECONDS,
-        session_since=int(cleared_at / 1000) - MARGIN_SECONDS,
+        process_started=started_at / 1000,
+        session_started=cleared_at / 1000,
     )
 
 
-def numbered_directories(session: ClaudeSession, root: Path) -> set[Path]:
-    """会話の記録の scratchpadDirectory から、<root>/s/<番号> を集める。"""
+def written_since(entry: Mapping[str, object], started: float) -> bool:
+    """会話の記録の 1 行が started 以降に書かれたと確かめられれば True。"""
+    try:
+        # 例: 2027-01-02T13:53:19.123Z
+        written = datetime.strptime(str(entry.get("timestamp")), "%Y-%m-%dT%H:%M:%S.%f%z")
+    except ValueError:
+        return False
+    return written.timestamp() >= started
+
+
+def numbered_directories(session: ClaudeSession, root: Path) -> tuple[set[Path], bool]:
+    """会話の記録の scratchpadDirectory から <root>/s/<番号> を集める。今の番号を含むかどうかも返す。
+
+    再開したセッションの記録には、前のプロセスが使った番号も残っている。今のセッションが始まってから
+    書かれた番号が無ければ、今の番号はまだ分からない。
+    """
     found = set()
+    has_current = False
     for transcript in (session.config_dir / "projects").glob(f"*/{session.session_id}.jsonl"):
         with transcript.open("rb") as lines:
             for line in lines:
@@ -145,15 +174,18 @@ def numbered_directories(session: ClaudeSession, root: Path) -> set[Path]:
                         "attachment": {"type": "environment", "snapshot": {"scratchpadDirectory": str(value)}},
                     }:
                         scratchpad = Path(os.path.realpath(value))
-                        found |= {
-                            directory
-                            for directory in (scratchpad, *scratchpad.parents)
-                            if directory.parent == root / "s" and directory.name.isdecimal()
-                        }
-    return found
+                        for directory in (scratchpad, *scratchpad.parents):
+                            if directory.parent == root / "s" and directory.name.isdecimal():
+                                found.add(directory)
+                                has_current = has_current or written_since(entry, session.session_started)
+    return found, has_current
 
 
-def report_claude(process: Path, root: Path) -> None:
+def unknown_since(process: Path, started: float, scope: Path, reason: str) -> Record:
+    return ("unknown", process.name, int(started) - MARGIN_SECONDS, scope, reason)
+
+
+def claude_records(process: Path, root: Path) -> Iterator[Record]:
     session = find_claude_session(process)
     if session is None:
         return
@@ -161,21 +193,21 @@ def report_claude(process: Path, root: Path) -> None:
     for project in root.iterdir():
         directory = project / session.session_id
         if directory.exists():
-            report("use", process.name, os.path.realpath(directory))
+            yield ("use", process.name, os.path.realpath(directory))
     # /clear をすると、起動時のセッション ID は記録から消える。そのディレクトリは、中の tasks を
     # 開いたままにしているので、片付けの使用中の判定が見つける。開いていなければ特定できない。
     if session.was_cleared and not any(Path(link).is_relative_to(root) for link in open_files(process)):
-        report("unknown", process.name, session.process_since, root, "its first session is not recorded after /clear")
+        yield unknown_since(process, session.process_started, root, "its first session is not recorded after /clear")
 
-    directories = numbered_directories(session, root)
+    directories, has_current = numbered_directories(session, root)
     for directory in directories:
-        report("use", process.name, directory)
-    if not directories:
+        yield ("use", process.name, directory)
+    if not has_current:
         # 番号のディレクトリは /clear のたびに新しく作られるので、今のセッションの始まりから後だけを残す。
-        report("unknown", process.name, session.session_since, root / "s", "its transcript names no scratchpad")
+        yield unknown_since(process, session.session_started, root / "s", "its transcript names no current scratchpad")
 
 
-def report_muse(process: Path, root: Path) -> None:
+def muse_records(process: Path, root: Path) -> Iterator[Record]:
     if not (process / "comm").read_bytes().startswith(b"muse"):
         return
     session_ids = {
@@ -188,7 +220,7 @@ def report_muse(process: Path, root: Path) -> None:
         raise UnidentifiedError("it has no open session record")
     for session_id in session_ids:
         name = hashlib.sha256(session_id.encode()).hexdigest()[:12]
-        report("use", process.name, os.path.realpath(root / f"muse-{name}"))
+        yield ("use", process.name, os.path.realpath(root / f"muse-{name}"))
 
 
 def main() -> None:
@@ -197,20 +229,24 @@ def main() -> None:
     parser.add_argument("root", type=Path)
     arguments = parser.parse_args()
     root = Path(os.path.realpath(arguments.root))
-    report_used_directories = {"claude": report_claude, "muse": report_muse}[arguments.agent]
+    list_records = {"claude": claude_records, "muse": muse_records}[arguments.agent]
 
+    records: list[Record] = []
     for process in Path("/proc").iterdir():
-        if not process.name.isdecimal():
+        if not process.name.isdecimal() or not is_running(process):
             continue
+        # 走査の途中で終わったプロセスは、もう何も使っていない。
         try:
-            report_used_directories(process, root)
+            records.extend(list_records(process, root))
         except UnidentifiedError as error:
-            if process.exists():
-                report("unknown", process.name, 0, root, error)
+            if is_running(process):
+                records.append(("unknown", process.name, 0, root, error))
         except FileNotFoundError, ProcessLookupError:
-            # 走査の途中で終わったプロセスは、もう何も使っていない。
-            if process.exists():
+            if is_running(process):
                 raise
+
+    for record in sorted(records, key=lambda record: record[0] != "use"):
+        sys.stdout.buffer.write(os.fsencode("\t".join(map(str, record))) + b"\0")
 
 
 if __name__ == "__main__":

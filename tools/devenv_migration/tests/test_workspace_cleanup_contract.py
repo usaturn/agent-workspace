@@ -21,6 +21,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -631,14 +632,27 @@ def test_keeps_directories_of_waiting_claude_code_and_removes_finished_ones(
         transcript = home / ".claude" / "projects" / "-work" / f"{current}.jsonl"
         transcript.parent.mkdir(parents=True)
         snapshot = {"scratchpadDirectory": str(used[2] / "scratchpad")}
+        written = datetime.fromtimestamp((now - 34 * day) / 1000, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         transcript.write_text(
-            json.dumps({"type": "attachment", "attachment": {"type": "environment", "snapshot": snapshot}}) + "\n",
+            json.dumps(
+                {
+                    "type": "attachment",
+                    "timestamp": written,
+                    "attachment": {"type": "environment", "snapshot": snapshot},
+                }
+            )
+            + "\n",
             encoding="utf-8",
         )
 
-        result = _run_cleanup(
-            {**_env_for(isolated_root, tmp_path / "no-yarn-cache"), "HOME": str(home), "CLAUDE_CONFIG_DIR": None}
-        )
+        # 片付けは機械全体のプロセスを見るので、並行するほかのテストの仮の claude や、起動した直後で記録の
+        # 無い実物の Claude Code と重なった回は何も消さない。何度実行してもよいので、消えるまで繰り返す。
+        for _ in range(3):
+            result = _run_cleanup(
+                {**_env_for(isolated_root, tmp_path / "no-yarn-cache"), "HOME": str(home), "CLAUDE_CONFIG_DIR": None}
+            )
+            if not any(directory.exists() for directory in done):
+                break
     finally:
         proc.terminate()
         proc.wait(timeout=5)
