@@ -3,13 +3,16 @@
 # .devcontainer/cleanup-workspace.bash
 #
 # ディスクを圧迫する一時ファイルを安全に掃除する。
-#   - /tmp のディレクトリは次の 2 種類を対象にする。名前や経過日数だけでは削除しない。
-#     どちらも、下の「/tmp のディレクトリの安全条件」を満たすものだけを消し、満たさないものは
+#   - /tmp のディレクトリは次の 4 種類を対象にする。名前や経過日数だけでは削除しない。
+#     どれも、下の「/tmp のディレクトリの安全条件」を満たすものだけを消し、満たさないものは
 #     理由とパスを報告して残す。
 #       pr-review            /tmp/pr-review-* のうち session.json が無く、準備の途中で止まったと
 #                            分かる断片（直下が clone した repo/ と空の review-backup/ だけ）
 #       review-fix-planning  公式 mktemp のドット区切り（review-fix-planning.*）のみ。
 #                            ハイフン区切りの歴史的残骸（-wt / -head.txt 等）は対象外で手動対応
+#       muse                 Muse の中間出力（muse-<12 桁の 16 進数>）
+#       claude-code          この uid の Claude Code の中間出力（claude-<uid> の中の
+#                            <プロジェクト>/<セッション ID> と s/<番号>）
 #   - session.json のある /tmp/pr-review-* は helper が作ったセッションとして扱い、保存済み
 #     レビューと pinned worktree、または停止確認済みで未着手の失敗セッションを helper が厳密に
 #     検証できる場合に限り reaper CLI 経由で削除する。停止確認をこのスクリプトで代行しない。
@@ -48,12 +51,17 @@
 #     `git worktree remove --force`（1 回。locked は外さない）で登録を外す。1 つでも外せなければ
 #     ディレクトリを残す
 #   - 外のリポジトリの main worktree が無い
+#   muse と claude-code は、さらに次も確かめる。どちらも、待機中のプロセスは中間出力を cwd にも
+#   fd にも持たないことがあるので、agent-tmp-in-use.py がエージェントの記録から調べる。
+#   - 動作中の Muse・Claude Code が使うディレクトリでない。どれを使うか特定できないプロセスが
+#     あれば、それが使っている可能性のある時刻以降に書き込まれたものも残す
+#   - 調べること自体に失敗したら、その種類はすべて残し、終了コードを 1 にする
 #   冪等に何度でも実行できる。残したもの・削除したものと件数を必ず出力する。
 #
 # verify.sh のログ rotation はこのスクリプトの対象外（#150 の責務）。
 #
 # 環境変数（既定値はコンテナの実運用、テストでは差し替える）:
-#   AGENT_WORKSPACE_CLEANUP_TMP_ROOT       pr-review-* / review-fix-planning.* を探し、
+#   AGENT_WORKSPACE_CLEANUP_TMP_ROOT       上の 4 種類のディレクトリを探し、
 #                                  --after-create の登録の外し対象とするルート（既定 /tmp）
 #   AGENT_WORKSPACE_CLEANUP_MIN_AGE_DAYS   最後の書き込みからの最小経過日数。0 以下で無効化（既定 1）
 #   AGENT_WORKSPACE_CLEANUP_YARN_CACHE_DIR yarn キャッシュのパス（既定 $HOME/.cache/yarn）
@@ -61,6 +69,8 @@
 #                                  （既定 ${SCRIPT_ROOT}/projects.toml）
 #   AGENT_WORKSPACE_CLEANUP_DRY_RUN        1 で実際には削除・git worktree remove をせず
 #                                  対象だけ表示する（既定 0）
+#   CLAUDE_CONFIG_DIR              別の名前で起動した Claude Code の記録を探す設定ディレクトリ
+#                                  （既定 $HOME/.claude）
 
 set -u
 
@@ -87,6 +97,7 @@ SCRIPT_ROOT="$(cd -- "$(dirname -- "$SCRIPT_PATH")/.." && pwd -P)" || {
 }
 readonly SCRIPT_PATH SCRIPT_ROOT
 readonly PR_REVIEW_HELPER="${SCRIPT_ROOT}/.agents/skills/pr-review/scripts/pr_review_workspace.py"
+readonly AGENT_TMP_IN_USE="${SCRIPT_ROOT}/.devcontainer/agent-tmp-in-use.py"
 readonly REGISTRY="${AGENT_WORKSPACE_CLEANUP_REGISTRY:-${SCRIPT_ROOT}/projects.toml}"
 # --after-create が渡されたときだけ main が 1 にする。stale worktree 登録の段階の起動条件。
 AFTER_CREATE=0
@@ -98,6 +109,8 @@ WORKTREES_TO_RELEASE=()
 # read_linked_worktrees の結果。どちらも物理パス。
 LINKED_WORKTREES=()
 LOCKED_WORKTREES=()
+# agent-tmp-in-use.py が出したレコード。
+AGENT_DIRS_IN_USE=()
 
 # $2 の物理パスを、$1 という名前の変数に入れる。途中や末尾が無いパス（本体の消えた worktree の
 # 登録など）も、ある所までのシンボリックリンクを解決する。コマンド置換は末尾の改行を落とすので使わない。
@@ -585,6 +598,80 @@ cleanup_review_fix_planning_dirs() {
     sweep_dirs review-fix-planning : "${TMP_ROOT}"/review-fix-planning.*
 }
 
+# 動作中の Muse・Claude Code が $1 を使っていないかを、AGENT_DIRS_IN_USE と比べて調べる。
+judge_agent_use() {
+    local dir record kind pid since path rest
+    KEEP_REASON="cannot resolve its path"
+    read_physical_path dir "$1" || return 1
+    for record in "${AGENT_DIRS_IN_USE[@]}"; do
+        kind="${record%%$'\t'*}"
+        rest="${record#*$'\t'}"
+        pid="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        if [ "$kind" = "use" ]; then
+            path="$rest"
+            if path_is_inside "$dir" "$path" || path_is_inside "$path" "$dir"; then
+                KEEP_REASON="used by running process ${pid}"
+                return 1
+            fi
+            continue
+        fi
+        since="${rest%%$'\t'*}"
+        rest="${rest#*$'\t'}"
+        path="${rest%$'\t'*}"
+        path_is_inside "$dir" "$path" || continue
+        has_entry_newer_than "$dir" "$since"
+        if [ $? -ne 1 ]; then
+            KEEP_REASON="cannot identify every directory used by running process ${pid}: ${rest##*$'\t'}"
+            return 1
+        fi
+    done
+}
+
+judge_agent_use_unavailable() {
+    KEEP_REASON="cannot list the directories used by running processes"
+    return 1
+}
+
+# $1 はログ用の種類、$2・$3 は agent-tmp-in-use.py の引数。$4 以降のディレクトリのうち、動作中の
+# プロセスが使っていないものを消す。使っているものを調べられなければ、すべて残して 1 を返す。
+sweep_agent_dirs() {
+    local kind="$1" agent="$2" root="$3" judge_extra=judge_agent_use status=0
+    shift 3
+    AGENT_DIRS_IN_USE=()
+    if [ $# -gt 0 ]; then
+        mapfile -d '' -t AGENT_DIRS_IN_USE < <(python3 "$AGENT_TMP_IN_USE" "$agent" "$root")
+        if ! wait "$!"; then
+            judge_extra=judge_agent_use_unavailable
+            status=1
+        fi
+    fi
+    sweep_dirs "$kind" "$judge_extra" "$@"
+    return "$status"
+}
+
+cleanup_muse_dirs() {
+    local dir
+    local -a dirs=()
+    for dir in "${TMP_ROOT}"/muse-*; do
+        [[ "${dir##*/}" =~ ^muse-[0-9a-f]{12}$ ]] && dirs+=("$dir")
+    done
+    sweep_agent_dirs muse muse "$TMP_ROOT" "${dirs[@]}"
+}
+
+cleanup_claude_code_dirs() {
+    local root dir
+    local -a dirs=()
+    root="${TMP_ROOT}/claude-$(id -u)"
+    if [ ! -L "$root" ]; then
+        for dir in "$root"/-*/* "$root"/s/*; do
+            [ ! -L "${dir%/*}" ] || continue
+            [[ "${dir#"$root"/}" =~ ^(-[^/]*/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|s/[0-9]+)$ ]] && dirs+=("$dir")
+        done
+    fi
+    sweep_agent_dirs claude-code claude "$root" "${dirs[@]}"
+}
+
 # 今のコンテナ（PID 1）の起動時刻を epoch 秒で stdout に出す。
 # /proc/stat の btime + /proc/1/stat の starttime（最後の ") " の後の 20 番目のフィールド）
 # ÷ CLK_TCK（切り捨て）。どれかが取れない・数字でなければ 1 を返す。
@@ -875,6 +962,8 @@ main() {
     cleanup_pr_review_dirs
     cleanup_orphaned_pr_session_files
     cleanup_review_fix_planning_dirs
+    cleanup_muse_dirs || rc=1
+    cleanup_claude_code_dirs || rc=1
     cleanup_stale_tmp_worktree_registrations || rc=1
     cleanup_yarn_cache || rc=1
     return "$rc"

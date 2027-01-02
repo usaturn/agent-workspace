@@ -7,6 +7,7 @@
 - review-fix-planning.* は、使用中・作成から日が浅い・dirty または判定不能な worktree を含むものを残し、
   それ以外を worktree の登録の解除とともに消す。
 - その中の一時 clone は、そこにしか無い commit があれば worktree ごと残し、無ければディレクトリごと消す。
+- 動作中の Claude Code が使う中間出力は、待機が何日続いても残し、終了したセッションの分だけを消す。
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import os
 import shutil
 import subprocess
 import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -580,6 +582,70 @@ def test_keeps_directory_whose_contents_were_written_recently(isolated_root: Pat
 
     assert result.returncode == 0, result.stderr
     assert note.read_text(encoding="utf-8") == "still running\n"
+
+
+def test_keeps_directories_of_waiting_claude_code_and_removes_finished_ones(
+    isolated_root: Path, tmp_path: Path
+) -> None:
+    """起動時のセッションの tasks を開いたまま /clear した待機中のプロセスを、仮の HOME と実行ファイルで作る。"""
+    home = tmp_path / "home"
+    root = isolated_root / f"claude-{os.getuid()}"
+    first, current, finished = (str(uuid.UUID(int=number)) for number in (1, 2, 3))
+    used = [root / "-work" / first, root / "-work" / current, root / "s" / "111"]
+    done = [root / "-work" / finished, root / "s" / "222"]
+    for directory in (*used, *done):
+        (directory / "tasks").mkdir(parents=True)
+    fake = tmp_path / "claude"
+    fake.write_text('#!/bin/bash\nexec 3< "$1"\necho ready\nread -r _\n', encoding="utf-8")
+    fake.chmod(0o755)
+    _make_old(root, days=30)
+
+    environment = {name: value for name, value in os.environ.items() if name != "CLAUDE_CONFIG_DIR"}
+    proc = subprocess.Popen(
+        [str(fake), str(used[0] / "tasks")],
+        cwd="/",
+        env={**environment, "HOME": str(home)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None and proc.stdout.readline() == "ready\n"
+        started = Path(f"/proc/{proc.pid}/stat").read_text(encoding="utf-8").rpartition(") ")[2].split()[19]
+        now = int(time.time() * 1000)
+        day = 24 * 60 * 60 * 1000
+        sessions = home / ".claude" / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / f"{proc.pid}.json").write_text(
+            json.dumps(
+                {
+                    "pid": proc.pid,
+                    "sessionId": current,
+                    "procStart": started,
+                    "startedAt": now - 40 * day,
+                    "sessionSince": now - 35 * day,
+                }
+            ),
+            encoding="utf-8",
+        )
+        transcript = home / ".claude" / "projects" / "-work" / f"{current}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        snapshot = {"scratchpadDirectory": str(used[2] / "scratchpad")}
+        transcript.write_text(
+            json.dumps({"type": "attachment", "attachment": {"type": "environment", "snapshot": snapshot}}) + "\n",
+            encoding="utf-8",
+        )
+
+        result = _run_cleanup(
+            {**_env_for(isolated_root, tmp_path / "no-yarn-cache"), "HOME": str(home), "CLAUDE_CONFIG_DIR": None}
+        )
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    assert result.returncode == 0, result.stderr
+    assert [directory for directory in used if not directory.exists()] == [], result.stdout
+    assert [directory for directory in done if directory.exists()] == [], result.stdout
 
 
 def test_ignores_hyphenated_review_fix_planning_names(isolated_root: Path, tmp_path: Path) -> None:
