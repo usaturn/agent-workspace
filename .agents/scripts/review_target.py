@@ -324,13 +324,15 @@ def registered_clone(parent_root: Path, repository: str) -> Path | None:
             for name, entry in projects.items()
             if same_repository(entry.get("repo"), repository) or same_repository(entry.get("upstream"), repository)
         ]
-    except OSError, ValueError, AttributeError, TypeError:
+    except OSError, ValueError, AttributeError, TypeError, RecursionError:  # RecursionError は入れ子が深すぎる TOML
         return None
     for registered, clone in candidates:
         try:
             if same_repository(origin_repository(clone), registered) and _can_lend_objects(clone):
                 return clone
-        except UnicodeDecodeError:  # 壊れた設定・ref 名で、Git の出力が UTF-8 にならない
+        except OSError, ValueError:
+            # path が長すぎる・NUL 文字を含むと、Git を起動できない。
+            # 壊れた設定・ref 名で Git の出力が UTF-8 にならないとき（UnicodeDecodeError）も ValueError に含まれる
             continue
     return None
 
