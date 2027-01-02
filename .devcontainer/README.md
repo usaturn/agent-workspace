@@ -439,6 +439,8 @@ python3 .agents/skills/pr-review/scripts/pr_review_workspace.py cleanup --state 
 ```
 
 このコマンドは、レビューが保存済みなら、`worktree/` の未コミットの変更や無視されたファイルも一緒に消す。
+消すのはセッションのディレクトリ全体なので、その直下や `review-backup/` にある helper の知らないファイルと、
+一時 clone の stash・branch も消える。
 保存済みだと確かめられなければ拒否する。拒否されたもの（保存する前に失敗したセッションなど）は、
 `.agents/skills/repo-cleanup-after-merge/SKILL.md` の手順 5 に従って扱う。
 
