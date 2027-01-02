@@ -80,6 +80,7 @@
 | runner の担当の最終応答（review-verify の入力の観測で数える） | `tmp/agents/agent-runner-responses/`（runner が書き、30 日を過ぎた日付のものを runner が片付ける。セッションディレクトリではないので `agent_tmp.py rm` の対象にせず、手で消さない） |
 | 直接起動したエージェントのセッションの記録 | `tmp/agents/agent-sessions/`（`.agents/scripts/agent_session.py` が書き、30 日を過ぎた日付のものを同じスクリプトが片付ける。セッションディレクトリではないので `agent_tmp.py rm` の対象にせず、手で消さない） |
 | Jev のふるいの比較記録（現行の fix_check と並べて取った Jev の答え） | `tmp/agents/jev-screening-records/`（`tools/review_triage/screening_records.py` が書く。自動では消さない。セッションディレクトリではないので `agent_tmp.py rm` の対象にせず、エージェントは手で消さない。不要になったら利用者が消す） |
+| TRPG の書籍の画像の台帳と差し替え依頼の一覧 | `tmp/trpg-rag/<登録名>/`（`.agents/skills/rag-repo-create/scripts/books.py` が作り、取り込みのスキルと共通ツールが書き足す。再開の記録は `tmp/trpg-rag/.setup/` に置く。形式は `.agents/skills/rag-repo-create/references/formats.md`） |
 | エージェント間の引き継ぎ | `tmp/docs_draft/claude_handoffs/` |
 | Superpowers の Spec / Plan | `docs_draft/superpowers/` |
 | PR レビュー結果 | `reviews/<owner>/<repo>/#<PR>-<branch>/`（どのリポジトリの PR も親の main worktree に置く。保存先は pr-review helper が決める。旧配置の `reviews/#<PR>-<branch>/`・`public/reviews/` は移さずに残し、明示したパスでだけ読む。PR 修正ループも同じ場所に保存し、ループ自身の記録は `loop/` に置く） |
@@ -88,6 +89,7 @@
 
 - `/tmp` 直下に固定名のファイルを作らない。`/tmp` を使う場合も `mktemp -d` などで一意のディレクトリを作り、その中に置く
 - `tmp/agents/` のセッションディレクトリは、不要と確認できた時点で作成したスキル自身が消す。削除は「一時ファイル・ディレクトリの削除」のガード手順（`agent_tmp.py rm`）を使う。消せなかったものは最終報告に完全パスを書く。`tmp/agents/` 以外の `tmp/` 直下（人の置いたファイルを含む）には触らない
+- `tmp/trpg-rag/<登録名>/` は作り直せない作業の記録なので、エージェントは消さず、`agent_tmp.py rm` の対象にもしない。消してよいのは、全書籍の取り込みが終わり、差し替え依頼に `open`・`requested`・`received` が残っていないことを利用者が確かめた後で、利用者が消す。対応する `.setup/` の記録も同じ時点で消してよい
 - `/tmp` の既存残骸は `.devcontainer/cleanup-workspace.bash` が安全条件付きで片付ける
 
 ## Git・PR・リリース
