@@ -74,4 +74,7 @@ external_ocr = false  # 画像を外部の OCR サービスに送らない
 
 ## 止まったとき
 
-入力や公開範囲の誤りでは、`repo-create` が GitHub に何も作らずに `stage: "generate"` で止まる。helper は後処理の標準エラーを表示しないので、理由は作業領域の `trpg-rag-error.txt` で読む。入力を直して同じ `--work-dir` で実行し直すと、ファイルは消えて生成からやり直す。
+入力や公開範囲の誤りでは、`repo-create` が GitHub に何も作らずに `stage: "generate"` で止まる。helper は後処理の標準エラーを表示しないので、理由は作業領域の `trpg-rag-error.txt` で読む。
+
+- 入力の誤り: `trpg-rag.json` を直して同じ `--work-dir` で実行し直すと、`trpg-rag-error.txt` は消えて生成からやり直す。
+- `public` で実行した: その作業領域は `private` では使えない（helper が終了コード 2 で拒否する）。[SKILL.md](../../SKILL.md) の「用意している種類」にある `trpg-rag` の手順に従い、新しい作業領域でやり直す。
